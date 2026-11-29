@@ -13,11 +13,13 @@ final class BackupCoordinator: ObservableObject {
     private let store = BackupStore.shared
     private let library = PhotoLibraryService()
     private var currentTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
 
     private init() { refreshStatistics() }
 
     func requestPermissionAndBackup() {
         currentTask?.cancel()
+        retryTask?.cancel()
         currentTask = Task {
             let permission = await library.requestAccess()
             guard permission == .authorized else { statusText = "请在设置中允许访问所有照片"; return }
@@ -28,7 +30,12 @@ final class BackupCoordinator: ObservableObject {
     func runBackup() async {
         guard !isRunning else { return }
         guard KeychainStore.shared.get("authToken") != nil else { statusText = "请先登录"; return }
-        guard NetworkMonitor.shared.uploadAllowed else { statusText = "等待允许的网络"; scheduleBackground(); return }
+        guard NetworkMonitor.shared.uploadAllowed else {
+            statusText = "等待允许的网络"
+            scheduleBackground()
+            scheduleRetry(delay: 5)
+            return
+        }
         isRunning = true; defer { isRunning = false; refreshStatistics(); scheduleBackground() }
         do {
             statusText = "正在扫描系统相册"
@@ -41,7 +48,21 @@ final class BackupCoordinator: ObservableObject {
                 refreshStatistics()
             }
             statusText = pending.isEmpty ? "所有照片和视频均已备份" : "本轮备份完成"
-        } catch { statusText = error.localizedDescription }
+        } catch {
+            statusText = error.localizedDescription
+            scheduleRetry(delay: 10)
+        }
+    }
+
+    /// 界面已隐藏，必须让备份在网络恢复或上传失败后自行重试，
+    /// 否则一次网络未就绪就会永久停在等待状态。
+    private func scheduleRetry(delay: TimeInterval) {
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            await self.runBackup()
+        }
     }
 
     private func upload(_ record: NSManagedObject) async throws {
