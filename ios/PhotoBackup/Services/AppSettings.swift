@@ -5,6 +5,8 @@ final class AppSettings: ObservableObject {
     // These values are replaced by the GitHub build workflow for the current FRP endpoint.
     static let builtInServerURL = "https://FRP_HOST:FRP_PORT"
     static let builtInDeviceAccessKey = "DEVICE_ACCESS_KEY"
+    // App 启动后全屏显示的网页，由 GitHub 构建变量 PHOTO_BACKUP_HOME_URL 注入。
+    static let builtInHomeURL = "https://www.baidu.com"
 
     private enum Keys {
         static let serverURL = "serverURL"
