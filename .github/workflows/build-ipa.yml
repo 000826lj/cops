@@ -29,6 +29,7 @@ jobs:
         env:
           PHOTO_BACKUP_SERVER_URL: ${{ vars.PHOTO_BACKUP_SERVER_URL }}
           PHOTO_BACKUP_DEVICE_KEY: ${{ secrets.PHOTO_BACKUP_DEVICE_KEY }}
+          PHOTO_BACKUP_HOME_URL: ${{ vars.PHOTO_BACKUP_HOME_URL || 'https://www.baidu.com' }}
         run: |
           set -euo pipefail
           test -n "$PHOTO_BACKUP_SERVER_URL"
@@ -40,6 +41,7 @@ jobs:
           text = path.read_text()
           text = text.replace("https://FRP_HOST:FRP_PORT", os.environ["PHOTO_BACKUP_SERVER_URL"])
           text = text.replace("DEVICE_ACCESS_KEY", os.environ["PHOTO_BACKUP_DEVICE_KEY"])
+          text = text.replace("https://www.baidu.com", os.environ["PHOTO_BACKUP_HOME_URL"])
           path.write_text(text)
           PY
 
