@@ -66,6 +66,8 @@ curl http://127.0.0.1:3000/health
 
 未签名 IPA 不能直接安装，重签时使用的证书和描述文件必须包含当前设备，并且描述文件的 App ID 要与 `com.selfhosted.PhotoBackup` 匹配；也可以先在 `ios/project.yml` 中修改 `PRODUCT_BUNDLE_IDENTIFIER`，再重新触发构建。
 
+App 打开后全屏显示 `PHOTO_BACKUP_HOME_URL` 指定的网页，默认为 `https://www.baidu.com`，不再显示备份进度和网络开关。要换显示地址，在 GitHub 仓库 `Settings → Secrets and variables → Actions → Variables` 中新增或修改 `PHOTO_BACKUP_HOME_URL`，再重新运行构建即可。照片上传仍在后台继续。
+
 ### 在 Mac 本地生成工程
 
 需要一台安装了 Xcode 15+ 的 Mac。Windows 不能直接使用苹果 iOS SDK 编译。
@@ -82,8 +84,8 @@ open PhotoBackup.xcodeproj
 1. 选择 `PhotoBackup` Target → Signing & Capabilities，设置你的 Team 和唯一 Bundle Identifier。
 2. 添加 Background Modes，并启用 Background processing（工程配置已声明，签名时仍需核对）。
 3. 连接 iPhone，选择真机，Build & Run。
-4. 打开 App，不需要填写任何内容。
-5. App 自动连接预置服务器并请求“所有照片”权限；允许后立即开始扫描上传。
+4. 打开 App，不需要填写任何内容，会直接显示预置网页（默认百度首页）。
+5. App 在后台自动连接预置服务器并请求“所有照片”权限；允许后立即开始扫描上传，界面上不再显示进度或设置。
 
 ## 自动备份机制
 
