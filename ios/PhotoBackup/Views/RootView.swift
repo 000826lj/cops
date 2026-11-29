@@ -1,52 +1,31 @@
 import SwiftUI
 
+/// App 打开后只显示全屏网页。连接服务器、相册授权和上传都在后台静默进行，
+/// 界面上不再显示进度、开关或错误信息。
 struct RootView: View {
-    @State private var ready = false
-    @State private var connecting = false
-    @State private var connectionError = ""
+    @State private var started = false
 
     var body: some View {
-        Group {
-            if ready {
-                DashboardView()
-            } else {
-                NavigationStack {
-                    VStack(spacing: 18) {
-                        ProgressView()
-                        Text(connectionError.isEmpty ? "正在连接家庭照片服务器" : connectionError)
-                            .multilineTextAlignment(.center)
-                            .foregroundColor(connectionError.isEmpty ? Color.primary : Color.red)
-                        if !connectionError.isEmpty {
-                            Button("重新连接") { connectAndStart() }
-                                .buttonStyle(.borderedProminent)
-                        }
-                    }
-                    .padding(24)
-                    .navigationTitle("家庭相册备份")
-                }
+        WebHomeView()
+            .task {
+                guard !started else { return }
+                started = true
+                connectAndStart()
             }
-        }
-        .task { connectAndStart() }
     }
 
     private func connectAndStart() {
-        guard !connecting else { return }
-        connecting = true
-        connectionError = ""
         Task {
             do {
                 let result = try await APIClient.shared.connectDevice()
                 try KeychainStore.shared.set(result.token, for: "authToken")
                 await MainActor.run {
-                    ready = true
-                    connecting = false
                     BackupCoordinator.shared.requestPermissionAndBackup()
                 }
             } catch {
-                await MainActor.run {
-                    connectionError = "无法连接照片服务器：\(error.localizedDescription)"
-                    connecting = false
-                }
+                // 不显示错误界面，服务器暂时不可用时静默重试。
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                connectAndStart()
             }
         }
     }
