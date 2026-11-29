@@ -27,7 +27,7 @@ targets:
       properties:
         CFBundleDisplayName: 家庭相册备份
         CFBundleShortVersionString: "1.2"
-        CFBundleVersion: "3"
+        CFBundleVersion: "4"
         UILaunchScreen: {}
         NSPhotoLibraryUsageDescription: 用于读取系统相册中的原始照片和视频，并自动备份到家庭照片服务器。
         BGTaskSchedulerPermittedIdentifiers:
