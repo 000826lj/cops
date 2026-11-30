@@ -71,6 +71,11 @@ final class BackupCoordinator: ObservableObject {
             }
             statusText = pending.isEmpty ? "所有照片和视频均已备份" : "本轮备份完成"
             DiagnosticLogger.log("backup_done", "ok=" + String(okCount) + " fail=" + String(failCount) + " total=" + String(pending.count))
+            // 仍有未备份的照片时自动续下一批（每批 100 张），不必等重新打开 App。
+            if !Task.isCancelled, let remaining = try? store.statistics().pending, remaining > 0 {
+                statusText = "继续备份剩余 \(remaining) 张"
+                scheduleRetry(delay: 1)
+            }
         } catch {
             statusText = error.localizedDescription
             DiagnosticLogger.log("backup_error", error.localizedDescription, level: "error")

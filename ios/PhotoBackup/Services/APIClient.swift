@@ -37,14 +37,23 @@ final class APIClient {
     }
 
     private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw BackupError.invalidResponse }
-        if http.statusCode == 401 { throw BackupError.unauthorized }
-        guard (200..<300).contains(http.statusCode) else {
-            let message = (try? decoder.decode(APIErrorEnvelope.self, from: data).error.message) ?? String(data: data, encoding: .utf8) ?? "未知错误"
-            throw BackupError.server(status: http.statusCode, message: message)
+        var attempt = 0
+        while true {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw BackupError.invalidResponse }
+            if http.statusCode == 429 && attempt < 6 {
+                attempt += 1
+                let wait = min(Double(http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? 5), 30)
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                continue
+            }
+            if http.statusCode == 401 { throw BackupError.unauthorized }
+            guard (200..<300).contains(http.statusCode) else {
+                let message = (try? decoder.decode(APIErrorEnvelope.self, from: data).error.message) ?? String(data: data, encoding: .utf8) ?? "未知错误"
+                throw BackupError.server(status: http.statusCode, message: message)
+            }
+            return try decoder.decode(type, from: data)
         }
-        return try decoder.decode(type, from: data)
     }
 
     func connectDevice() async throws -> AuthResponse {
@@ -80,12 +89,22 @@ final class APIClient {
         var chunkRequest = try request(path: "/api/uploads/\(uploadID)/chunks/\(descriptor.index)", method: "PUT", contentType: "application/octet-stream", token: token)
         chunkRequest.setValue(data.sha256Hex, forHTTPHeaderField: "X-Chunk-Sha256")
         // 前台会话带 120 秒超时；后台会话的 continuation 在回调丢失时会永久挂起，导致整个备份卡死。
-        let (responseData, response) = try await URLSession.shared.upload(for: chunkRequest, from: data)
-        guard let http = response as? HTTPURLResponse else { throw BackupError.invalidResponse }
-        if http.statusCode == 401 { throw BackupError.unauthorized }
-        guard (200..<300).contains(http.statusCode) else {
-            let message = (try? decoder.decode(APIErrorEnvelope.self, from: responseData).error.message) ?? "分块上传失败"
-            throw BackupError.server(status: http.statusCode, message: message)
+        var attempt = 0
+        while true {
+            let (responseData, response) = try await URLSession.shared.upload(for: chunkRequest, from: data)
+            guard let http = response as? HTTPURLResponse else { throw BackupError.invalidResponse }
+            if http.statusCode == 429 && attempt < 6 {
+                attempt += 1
+                let wait = min(Double(http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? 5), 30)
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                continue
+            }
+            if http.statusCode == 401 { throw BackupError.unauthorized }
+            guard (200..<300).contains(http.statusCode) else {
+                let message = (try? decoder.decode(APIErrorEnvelope.self, from: responseData).error.message) ?? "分块上传失败"
+                throw BackupError.server(status: http.statusCode, message: message)
+            }
+            break
         }
     }
 
