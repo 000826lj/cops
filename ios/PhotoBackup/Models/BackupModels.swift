@@ -71,6 +71,7 @@ enum BackupError: LocalizedError {
     case photoAccessDenied
     case resourceUnavailable
     case networkDisallowed
+    case exportTimeout
     case invalidResponse
     case server(status: Int, message: String)
 
@@ -81,6 +82,7 @@ enum BackupError: LocalizedError {
         case .photoAccessDenied: return "需要“所有照片”访问权限"
         case .resourceUnavailable: return "原始资源不可用，可能尚未从 iCloud 下载"
         case .networkDisallowed: return "当前网络不符合上传设置"
+        case .exportTimeout: return "读取原图超时（可能仍在从 iCloud 下载）"
         case .invalidResponse: return "服务器返回格式无效"
         case let .server(status, message): return "服务器错误（\(status)）：\(message)"
         }

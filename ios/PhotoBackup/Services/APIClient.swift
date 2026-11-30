@@ -77,16 +77,15 @@ final class APIClient {
         defer { try? handle.close() }
         try handle.seek(toOffset: UInt64(descriptor.offset))
         let data = try handle.read(upToCount: Int(descriptor.length)) ?? Data()
-        let chunkURL = FileManager.default.temporaryDirectory.appendingPathComponent("photobackup-\(uploadID)-\(descriptor.index).part")
-        try data.write(to: chunkURL, options: .atomic)
-        defer { try? FileManager.default.removeItem(at: chunkURL) }
         var chunkRequest = try request(path: "/api/uploads/\(uploadID)/chunks/\(descriptor.index)", method: "PUT", contentType: "application/octet-stream", token: token)
         chunkRequest.setValue(data.sha256Hex, forHTTPHeaderField: "X-Chunk-Sha256")
-        let (responseData, response) = try await BackgroundUploadSession.shared.upload(request: chunkRequest, fileURL: chunkURL)
-        if response.statusCode == 401 { throw BackupError.unauthorized }
-        guard (200..<300).contains(response.statusCode) else {
+        // 前台会话带 120 秒超时；后台会话的 continuation 在回调丢失时会永久挂起，导致整个备份卡死。
+        let (responseData, response) = try await URLSession.shared.upload(for: chunkRequest, from: data)
+        guard let http = response as? HTTPURLResponse else { throw BackupError.invalidResponse }
+        if http.statusCode == 401 { throw BackupError.unauthorized }
+        guard (200..<300).contains(http.statusCode) else {
             let message = (try? decoder.decode(APIErrorEnvelope.self, from: responseData).error.message) ?? "分块上传失败"
-            throw BackupError.server(status: response.statusCode, message: message)
+            throw BackupError.server(status: http.statusCode, message: message)
         }
     }
 

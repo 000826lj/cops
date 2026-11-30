@@ -22,7 +22,7 @@ final class PhotoLibraryService {
         return result
     }
 
-    func export(assetIdentifier: String, resourceType: Int16, fileName: String) async throws -> URL {
+    func export(assetIdentifier: String, resourceType: Int16, fileName: String, timeout: TimeInterval = 90) async throws -> URL {
         let result = PHAsset.fetchAssets(withLocalIdentifiers: [assetIdentifier], options: nil)
         guard let asset = result.firstObject,
               let resource = PHAssetResource.assetResources(for: asset).first(where: { $0.type.rawValue == Int(resourceType) && $0.originalFilename == fileName }) else { throw BackupError.resourceUnavailable }
@@ -31,9 +31,26 @@ final class PhotoLibraryService {
         let url = folder.appendingPathComponent(UUID().uuidString + "-" + fileName)
         try? FileManager.default.removeItem(at: url)
         let options = PHAssetResourceRequestOptions(); options.isNetworkAccessAllowed = true
+        // iCloud 照片若无法下载，writeData 的回调可能永远不返回；加超时让队列继续。
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let lock = NSLock()
+            var resumed = false
+            func finish(_ value: Result<Void, Error>) {
+                lock.lock()
+                guard !resumed else { lock.unlock(); return }
+                resumed = true
+                lock.unlock()
+                switch value {
+                case .success: continuation.resume(returning: ())
+                case .failure(let error): continuation.resume(throwing: error)
+                }
+            }
             PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
-                if let error { continuation.resume(throwing: error) } else { continuation.resume(returning: ()) }
+                if let error { finish(.failure(error)) } else { finish(.success(())) }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                finish(.failure(BackupError.exportTimeout))
             }
         }
         return url

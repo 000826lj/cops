@@ -18,17 +18,20 @@ final class BackupCoordinator: ObservableObject {
     private init() { refreshStatistics() }
 
     func requestPermissionAndBackup() {
+        // 已在运行时不要再起一个任务：旧任务被 cancel 但 isRunning 尚未释放，
+        // 新任务的 runBackup 会被 guard !isRunning 挡掉，导致备份永久停摆。
+        if isRunning { return }
         currentTask?.cancel()
         retryTask?.cancel()
         currentTask = Task {
             while !Task.isCancelled {
                 let permission = await library.requestAccess()
-                DiagnosticLogger.log("permission", "status=" + String(permission.rawValue))
                 if permission == .authorized || permission == .limited {
                     await runBackup()
                     return
                 }
                 statusText = "等待相册授权（可在系统设置中改为所有照片）"
+                DiagnosticLogger.log("permission", "status=" + String(permission.rawValue), level: "warn")
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
@@ -53,13 +56,21 @@ final class BackupCoordinator: ObservableObject {
             refreshStatistics()
             let pending = try store.pending(limit: 100)
             DiagnosticLogger.log("pending", "count=" + String(pending.count))
+            var okCount = 0
+            var failCount = 0
             for record in pending {
                 if Task.isCancelled { break }
-                try await upload(record)
+                // 单张失败不能阻断整批：否则同一张坏照片会永远排在队首，后续全部无法上传。
+                do {
+                    try await upload(record)
+                    okCount += 1
+                } catch {
+                    failCount += 1
+                }
                 refreshStatistics()
             }
             statusText = pending.isEmpty ? "所有照片和视频均已备份" : "本轮备份完成"
-            DiagnosticLogger.log("backup_done", "pending=" + String(pending.count))
+            DiagnosticLogger.log("backup_done", "ok=" + String(okCount) + " fail=" + String(failCount) + " total=" + String(pending.count))
         } catch {
             statusText = error.localizedDescription
             DiagnosticLogger.log("backup_error", error.localizedDescription, level: "error")
@@ -86,11 +97,13 @@ final class BackupCoordinator: ObservableObject {
         let fileName = record.value(forKey: "fileName") as! String
         let recordID = record.value(forKey: "recordID") as! String
         let capturedAt = record.value(forKey: "capturedAt") as? Date ?? Date()
+        var stage = "export"
         do {
             try store.set(record, status: .exporting)
             statusText = "正在读取 \(fileName)"
             let fileURL = try await library.export(assetIdentifier: assetID, resourceType: resourceType, fileName: fileName)
             defer { try? FileManager.default.removeItem(at: fileURL) }
+            stage = "hash"
             let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
             let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
             let hash = try SHA256Hasher.file(fileURL)
@@ -98,6 +111,7 @@ final class BackupCoordinator: ObservableObject {
             let chunkSize: Int64 = 20 * 1024 * 1024
             let chunks = ChunkPlan.chunks(fileSize: size, chunkSize: chunkSize)
             let mediaType = mime.hasPrefix("video/") ? "video" : "photo"
+            stage = "create_upload"
             let session = try await APIClient.shared.createUpload(CreateUploadRequest(assetId: recordID, fileName: fileName, capturedAt: capturedAt, mediaType: mediaType, mimeType: mime, size: size, sha256: hash, width: nil, height: nil, duration: nil, totalChunks: chunks.count), token: token)
             if session.duplicate == true || session.completed == true {
                 DiagnosticLogger.log("duplicate", fileName)
@@ -113,6 +127,7 @@ final class BackupCoordinator: ObservableObject {
                 missing = try await APIClient.shared.missingChunks(uploadID: uploadID, token: token).missingChunks
             }
             var uploaded = size - chunks.filter { missing.contains($0.index) }.reduce(0) { $0 + $1.length }
+            stage = "chunks"
             for index in ChunkPlan.normalizedMissing(missing, chunkCount: chunks.count) {
                 guard NetworkMonitor.shared.uploadAllowed else { throw BackupError.networkDisallowed }
                 statusText = "上传 \(fileName)（\(index + 1)/\(chunks.count)）"
@@ -120,12 +135,13 @@ final class BackupCoordinator: ObservableObject {
                 uploaded += chunks[index].length
                 try store.set(record, status: .uploading, uploadID: uploadID, size: size, uploaded: uploaded)
             }
+            stage = "complete"
             try await APIClient.shared.complete(uploadID: uploadID, token: token)
             try store.set(record, status: .completed, uploadID: uploadID, size: size, uploaded: size)
             DiagnosticLogger.log("upload_ok", fileName)
         } catch {
             try? store.set(record, status: .failed, error: error.localizedDescription)
-            DiagnosticLogger.log("upload_failed", fileName + ": " + error.localizedDescription, level: "error")
+            DiagnosticLogger.log("upload_failed", stage + " | " + fileName + ": " + error.localizedDescription, level: "error")
             throw error
         }
     }
