@@ -65,6 +65,13 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build | tee "$RUNNER_TEMP/xcodebuild.log"
 
+      - name: Report build errors as annotations
+        if: failure()
+        run: |
+          set +e
+          grep -E 'error:' "$RUNNER_TEMP/xcodebuild.log" | head -20 | while IFS= read -r line; do echo "::error::${line:0:600}"; done
+          exit 0
+
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
