@@ -6,6 +6,8 @@ output-v4/
 output-v5/
 output-v6/
 output-v7/
+output-v8/
+output-v9/
 build-*-logs/
 build-*-logs.zip
 server/node_modules/
