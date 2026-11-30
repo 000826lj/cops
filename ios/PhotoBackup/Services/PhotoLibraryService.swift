@@ -4,11 +4,11 @@ import Foundation
 
 final class PhotoLibraryService {
     func requestAccess() async -> PHAuthorizationStatus {
-        await PHPhotoLibrary.requestAuthorization(for: .readOnly)
+        await PHPhotoLibrary.requestAuthorization(for: .readWrite)
     }
 
     func scan() throws -> [PhotoResourceDescriptor] {
-        let status = PHPhotoLibrary.authorizationStatus(for: .readOnly)
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         guard status == .authorized || status == .limited else { throw BackupError.photoAccessDenied }
         let options = PHFetchOptions(); options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
         let assets = PHAsset.fetchAssets(with: options)
