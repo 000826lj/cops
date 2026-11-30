@@ -239,6 +239,24 @@ export function createApp(config: AppConfig, db: AppDatabase) {
     res.json({ assets: row.count, bytes: row.bytes });
   });
 
+  // 客户端诊断日志：界面已隐藏，用服务端日志定位卡点。
+  app.post('/api/client/log', auth, json, (req, res) => {
+    const user = (req as AuthenticatedRequest).user;
+    const event = requireString(req.body?.event, 'event', 1, 64);
+    const message = requireString(req.body?.message, 'message', 1, 2000);
+    const level = ['info', 'warn', 'error'].includes(req.body?.level) ? String(req.body.level) : 'info';
+    const deviceID = typeof req.body?.deviceID === 'string' ? req.body.deviceID.slice(0, 128) : null;
+    db.prepare('INSERT INTO client_logs(user_id,device_id,event,level,message) VALUES(?,?,?,?,?)').run(user.id, deviceID, event, level, message);
+    db.prepare('DELETE FROM client_logs WHERE id NOT IN (SELECT id FROM client_logs ORDER BY id DESC LIMIT 500)').run();
+    res.json({ ok: true });
+  });
+
+  app.get('/api/client/log', auth, (req, res) => {
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 100));
+    const rows = db.prepare('SELECT id,device_id,event,level,message,created_at FROM client_logs ORDER BY id DESC LIMIT ?').all(limit);
+    res.json({ items: rows });
+  });
+
   const gallery = express.Router();
   mountGallery(gallery, config, db);
   app.use('/gallery', gallery);

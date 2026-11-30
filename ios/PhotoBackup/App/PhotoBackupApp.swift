@@ -30,7 +30,7 @@ struct PhotoBackupApp: App {
         WindowGroup { RootView() }
             .onChange(of: scenePhase) { phase in
                 if phase == .active && KeychainStore.shared.get("authToken") != nil {
-                    Task { await BackupCoordinator.shared.runBackup() }
+                    Task { @MainActor in BackupCoordinator.shared.requestPermissionAndBackup() }
                 }
             }
     }

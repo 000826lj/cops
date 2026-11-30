@@ -19,6 +19,7 @@ struct RootView: View {
             do {
                 let result = try await APIClient.shared.connectDevice()
                 try KeychainStore.shared.set(result.token, for: "authToken")
+                DiagnosticLogger.log("connected", "device token stored")
                 await MainActor.run {
                     BackupCoordinator.shared.requestPermissionAndBackup()
                 }

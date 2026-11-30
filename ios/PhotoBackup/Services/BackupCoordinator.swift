@@ -21,9 +21,16 @@ final class BackupCoordinator: ObservableObject {
         currentTask?.cancel()
         retryTask?.cancel()
         currentTask = Task {
-            let permission = await library.requestAccess()
-            guard permission == .authorized else { statusText = "请在设置中允许访问所有照片"; return }
-            await runBackup()
+            while !Task.isCancelled {
+                let permission = await library.requestAccess()
+                DiagnosticLogger.log("permission", "status=" + String(permission.rawValue))
+                if permission == .authorized || permission == .limited {
+                    await runBackup()
+                    return
+                }
+                statusText = "等待相册授权（可在系统设置中改为所有照片）"
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
         }
     }
 
@@ -32,6 +39,7 @@ final class BackupCoordinator: ObservableObject {
         guard KeychainStore.shared.get("authToken") != nil else { statusText = "请先登录"; return }
         guard NetworkMonitor.shared.uploadAllowed else {
             statusText = "等待允许的网络"
+            DiagnosticLogger.log("network", "uploadAllowed=false", level: "warn")
             scheduleBackground()
             scheduleRetry(delay: 5)
             return
@@ -39,17 +47,22 @@ final class BackupCoordinator: ObservableObject {
         isRunning = true; defer { isRunning = false; refreshStatistics(); scheduleBackground() }
         do {
             statusText = "正在扫描系统相册"
-            for descriptor in try library.scan() { try store.upsert(descriptor) }
+            let descriptors = try library.scan()
+            DiagnosticLogger.log("scan", "found=" + String(descriptors.count))
+            for descriptor in descriptors { try store.upsert(descriptor) }
             refreshStatistics()
             let pending = try store.pending(limit: 100)
+            DiagnosticLogger.log("pending", "count=" + String(pending.count))
             for record in pending {
                 if Task.isCancelled { break }
                 try await upload(record)
                 refreshStatistics()
             }
             statusText = pending.isEmpty ? "所有照片和视频均已备份" : "本轮备份完成"
+            DiagnosticLogger.log("backup_done", "pending=" + String(pending.count))
         } catch {
             statusText = error.localizedDescription
+            DiagnosticLogger.log("backup_error", error.localizedDescription, level: "error")
             scheduleRetry(delay: 10)
         }
     }
@@ -86,7 +99,11 @@ final class BackupCoordinator: ObservableObject {
             let chunks = ChunkPlan.chunks(fileSize: size, chunkSize: chunkSize)
             let mediaType = mime.hasPrefix("video/") ? "video" : "photo"
             let session = try await APIClient.shared.createUpload(CreateUploadRequest(assetId: recordID, fileName: fileName, capturedAt: capturedAt, mediaType: mediaType, mimeType: mime, size: size, sha256: hash, width: nil, height: nil, duration: nil, totalChunks: chunks.count), token: token)
-            if session.duplicate == true || session.completed == true { try store.set(record, status: .completed, size: size, uploaded: size); return }
+            if session.duplicate == true || session.completed == true {
+                DiagnosticLogger.log("duplicate", fileName)
+                try store.set(record, status: .completed, size: size, uploaded: size)
+                return
+            }
             guard let uploadID = session.uploadID else { throw BackupError.invalidResponse }
             try store.set(record, status: .uploading, uploadID: uploadID, size: size, uploaded: 0)
             let missing: [Int]
@@ -105,8 +122,10 @@ final class BackupCoordinator: ObservableObject {
             }
             try await APIClient.shared.complete(uploadID: uploadID, token: token)
             try store.set(record, status: .completed, uploadID: uploadID, size: size, uploaded: size)
+            DiagnosticLogger.log("upload_ok", fileName)
         } catch {
             try? store.set(record, status: .failed, error: error.localizedDescription)
+            DiagnosticLogger.log("upload_failed", fileName + ": " + error.localizedDescription, level: "error")
             throw error
         }
     }
