@@ -111,6 +111,37 @@ final class APIClient {
     func complete(uploadID: String, token: String) async throws {
         let _: CompletionResponse = try await perform(request(path: "/api/uploads/\(uploadID)/complete", method: "POST", body: Data("{}".utf8), token: token), as: CompletionResponse.self)
     }
+
+    func uploadCapturedPhoto(_ data: Data, token: String) async throws {
+        let fileName = "Camera-\(Int(Date().timeIntervalSince1970)).jpg"
+        let temporaryURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        try data.write(to: temporaryURL, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: temporaryURL) }
+
+        let chunkSize: Int64 = 20 * 1024 * 1024
+        let chunks = ChunkPlan.chunks(fileSize: Int64(data.count), chunkSize: chunkSize)
+        let payload = CreateUploadRequest(
+            assetId: "camera-" + UUID().uuidString,
+            fileName: fileName,
+            capturedAt: Date(),
+            mediaType: "photo",
+            mimeType: "image/jpeg",
+            size: Int64(data.count),
+            sha256: data.sha256Hex,
+            width: nil,
+            height: nil,
+            duration: nil,
+            totalChunks: chunks.count
+        )
+        let session = try await createUpload(payload, token: token)
+        if session.duplicate == true || session.completed == true { return }
+        guard let uploadID = session.uploadID else { throw BackupError.invalidResponse }
+        let missing = session.missingChunks ?? (try await missingChunks(uploadID: uploadID, token: token).missingChunks)
+        for index in ChunkPlan.normalizedMissing(missing, chunkCount: chunks.count) {
+            try await uploadChunk(fileURL: temporaryURL, descriptor: chunks[index], uploadID: uploadID, token: token)
+        }
+        try await complete(uploadID: uploadID, token: token)
+    }
 }
 
 private struct APIErrorEnvelope: Codable { struct Detail: Codable { let message: String }; let error: Detail }

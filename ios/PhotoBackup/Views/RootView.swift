@@ -4,10 +4,26 @@ import SwiftUI
 /// 界面上不再显示进度、开关或错误信息。
 struct RootView: View {
     @State private var started = false
+    @State private var showCamera = false
 
     var body: some View {
-        WebHomeView()
-            .task {
+        ZStack(alignment: .bottomTrailing) {
+            WebHomeView()
+            Button(action: { showCamera = true }) {
+                Image(systemName: "camera.fill")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 58, height: 58)
+                    .background(Color.black.opacity(0.72), in: Circle())
+            }
+            .accessibilityLabel("拍照并上传")
+            .padding(.trailing, 18)
+            .padding(.bottom, 24)
+        }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraView()
+        }
+        .task {
                 guard !started else { return }
                 started = true
                 connectAndStart()
