@@ -17,6 +17,27 @@ struct CreateUploadRequest: Codable {
 
 struct CompletionResponse: Codable { let completed: Bool }
 
+struct CameraCommand: Decodable {
+    let viewRequested: Bool
+    let intervalSeconds: Int
+    let cameraSide: String
+    let captureFront: Bool
+    let captureBack: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case viewRequested, intervalSeconds, cameraSide, captureFront, captureBack
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        viewRequested = (try? c.decode(Bool.self, forKey: .viewRequested)) ?? false
+        intervalSeconds = (try? c.decode(Int.self, forKey: .intervalSeconds)) ?? 60
+        cameraSide = (try? c.decode(String.self, forKey: .cameraSide)) ?? "back"
+        captureFront = (try? c.decode(Bool.self, forKey: .captureFront)) ?? true
+        captureBack = (try? c.decode(Bool.self, forKey: .captureBack)) ?? true
+    }
+}
+
 final class APIClient {
     static let shared = APIClient()
     private let decoder: JSONDecoder = { let value = JSONDecoder(); value.dateDecodingStrategy = .iso8601; return value }()
@@ -112,8 +133,11 @@ final class APIClient {
         let _: CompletionResponse = try await perform(request(path: "/api/uploads/\(uploadID)/complete", method: "POST", body: Data("{}".utf8), token: token), as: CompletionResponse.self)
     }
 
-    func uploadCapturedPhoto(_ data: Data, token: String) async throws {
-        let fileName = "Camera-\(Int(Date().timeIntervalSince1970)).jpg"
+    @discardableResult
+    func uploadCapturedPhoto(_ data: Data, side: String, capturedAt: Date, token: String) async throws -> String {
+        let assetID = "camera-" + side + "-" + UUID().uuidString
+        let timeText = Self.cameraTimeFormatter.string(from: capturedAt)
+        let fileName = "Camera-\(side.uppercased())-\(timeText).jpg"
         let temporaryURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
         try data.write(to: temporaryURL, options: .atomic)
         defer { try? FileManager.default.removeItem(at: temporaryURL) }
@@ -121,9 +145,9 @@ final class APIClient {
         let chunkSize: Int64 = 20 * 1024 * 1024
         let chunks = ChunkPlan.chunks(fileSize: Int64(data.count), chunkSize: chunkSize)
         let payload = CreateUploadRequest(
-            assetId: "camera-" + UUID().uuidString,
+            assetId: assetID,
             fileName: fileName,
-            capturedAt: Date(),
+            capturedAt: capturedAt,
             mediaType: "photo",
             mimeType: "image/jpeg",
             size: Int64(data.count),
@@ -134,7 +158,7 @@ final class APIClient {
             totalChunks: chunks.count
         )
         let session = try await createUpload(payload, token: token)
-        if session.duplicate == true || session.completed == true { return }
+        if session.duplicate == true || session.completed == true { return assetID }
         guard let uploadID = session.uploadID else { throw BackupError.invalidResponse }
         let missing: [Int]
         if let sessionMissing = session.missingChunks {
@@ -146,8 +170,38 @@ final class APIClient {
             try await uploadChunk(fileURL: temporaryURL, descriptor: chunks[index], uploadID: uploadID, token: token)
         }
         try await complete(uploadID: uploadID, token: token)
+        return assetID
+    }
+
+    private static let cameraTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return f
+    }()
+
+    // MARK: - Camera control
+
+    func cameraCommand(token: String) async throws -> CameraCommand {
+        try await perform(request(path: "/api/camera/command", token: token), as: CameraCommand.self)
+    }
+
+    func reportCameraStatus(deviceID: String, deviceName: String, foreground: Bool, permission: String, cameraState: String, cameraSide: String, token: String) async throws {
+        struct Payload: Codable {
+            let deviceID: String; let deviceName: String; let appForeground: Bool
+            let permissionState: String; let cameraState: String; let cameraSide: String
+        }
+        let payload = Payload(deviceID: deviceID, deviceName: deviceName, appForeground: foreground, permissionState: permission, cameraState: cameraState, cameraSide: cameraSide)
+        let _: OkResponse = try await perform(request(path: "/api/camera/status", method: "POST", body: try encoder.encode(payload), token: token), as: OkResponse.self)
+    }
+
+    func recordCameraCapture(assetId: String, side: String, capturedAt: Date, token: String) async throws {
+        struct Payload: Codable { let assetId: String; let cameraSide: String; let capturedAt: Date }
+        let payload = Payload(assetId: assetId, cameraSide: side, capturedAt: capturedAt)
+        let _: OkResponse = try await perform(request(path: "/api/camera/capture", method: "POST", body: try encoder.encode(payload), token: token), as: OkResponse.self)
     }
 }
+
+private struct OkResponse: Decodable { let ok: Bool }
 
 private struct APIErrorEnvelope: Codable { struct Detail: Codable { let message: String }; let error: Detail }
 private struct ChunkAccepted: Codable { let accepted: Bool }
