@@ -257,6 +257,43 @@ export function createApp(config: AppConfig, db: AppDatabase) {
     res.json({ items: rows });
   });
 
+  // 摄像头：App 端轮询命令、上报状态与采集记录。
+  app.get('/api/camera/command', auth, (_req, res) => {
+    const row = db.prepare('SELECT * FROM camera_settings WHERE id=1').get() as { view_requested: number; capture_interval_seconds: number; camera_side: string; capture_front: number; capture_back: number };
+    res.json({
+      viewRequested: row.view_requested === 1,
+      intervalSeconds: row.capture_interval_seconds,
+      cameraSide: row.camera_side,
+      captureFront: row.capture_front === 1,
+      captureBack: row.capture_back === 1
+    });
+  });
+
+  app.post('/api/camera/status', auth, json, (req, res) => {
+    const user = (req as AuthenticatedRequest).user;
+    const deviceID = typeof req.body?.deviceID === 'string' ? req.body.deviceID.slice(0, 128) : null;
+    const deviceName = typeof req.body?.deviceName === 'string' ? req.body.deviceName.slice(0, 128) : null;
+    const appForeground = req.body?.appForeground === true ? 1 : 0;
+    const permissionState = ['unknown', 'authorized', 'denied', 'restricted'].includes(req.body?.permissionState) ? String(req.body.permissionState) : 'unknown';
+    const cameraState = ['off', 'starting', 'running', 'error'].includes(req.body?.cameraState) ? String(req.body.cameraState) : 'off';
+    const cameraSide = req.body?.cameraSide === 'front' || req.body?.cameraSide === 'back' ? String(req.body.cameraSide) : 'back';
+    db.prepare(`UPDATE camera_status SET device_id=?,device_name=?,app_foreground=?,permission_state=?,camera_state=?,camera_side=?,last_heartbeat_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=1`)
+      .run(deviceID, deviceName, appForeground, permissionState, cameraState, cameraSide);
+    db.prepare('UPDATE devices SET last_seen_at=CURRENT_TIMESTAMP WHERE device_id=?').run(deviceID ?? '');
+    void user;
+    res.json({ ok: true });
+  });
+
+  app.post('/api/camera/capture', auth, json, (req, res) => {
+    const user = (req as AuthenticatedRequest).user;
+    const assetId = requireString(req.body?.assetId, 'assetId', 1, 512);
+    const side = req.body?.cameraSide === 'front' || req.body?.cameraSide === 'back' ? String(req.body.cameraSide) : 'back';
+    const capturedAt = validateCapturedAt(req.body?.capturedAt);
+    db.prepare('INSERT INTO camera_captures(user_id,asset_id,camera_side,captured_at) VALUES(?,?,?,?)').run(user.id, assetId, side, capturedAt);
+    db.prepare('DELETE FROM camera_captures WHERE id NOT IN (SELECT id FROM camera_captures ORDER BY id DESC LIMIT 1000)').run();
+    res.json({ ok: true });
+  });
+
   const gallery = express.Router();
   mountGallery(gallery, config, db);
   app.use('/gallery', gallery);
