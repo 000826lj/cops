@@ -100,6 +100,40 @@ export function createDatabase(databasePath: string): AppDatabase {
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_client_logs_created ON client_logs(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS camera_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      view_requested INTEGER NOT NULL DEFAULT 0,
+      capture_interval_seconds INTEGER NOT NULL DEFAULT 60,
+      camera_side TEXT NOT NULL DEFAULT 'back' CHECK (camera_side IN ('front', 'back')),
+      capture_front INTEGER NOT NULL DEFAULT 1,
+      capture_back INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    INSERT OR IGNORE INTO camera_settings(id) VALUES(1);
+
+    CREATE TABLE IF NOT EXISTS camera_status (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      device_id TEXT,
+      device_name TEXT,
+      app_foreground INTEGER NOT NULL DEFAULT 0,
+      permission_state TEXT NOT NULL DEFAULT 'unknown',
+      camera_state TEXT NOT NULL DEFAULT 'off',
+      camera_side TEXT NOT NULL DEFAULT 'back',
+      last_heartbeat_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    INSERT OR IGNORE INTO camera_status(id) VALUES(1);
+
+    CREATE TABLE IF NOT EXISTS camera_captures (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      asset_id TEXT NOT NULL,
+      camera_side TEXT NOT NULL CHECK (camera_side IN ('front', 'back')),
+      captured_at TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_camera_captures_created ON camera_captures(created_at DESC);
   `);
   return db;
 }
