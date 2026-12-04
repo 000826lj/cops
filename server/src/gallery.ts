@@ -178,6 +178,74 @@ export function mountGallery(router: Router, config: AppConfig, db: AppDatabase)
     fs.createReadStream(file).pipe(res);
   });
 
+  router.get('/api/camera/state', requireGallery, (_req, res) => {
+    const settings = db.prepare('SELECT view_requested, capture_interval_seconds, camera_side, capture_front, capture_back, updated_at FROM camera_settings WHERE id=1').get() as Record<string, unknown>;
+    const status = db.prepare('SELECT device_name, app_foreground, permission_state, camera_state, camera_side, last_heartbeat_at FROM camera_status WHERE id=1').get() as Record<string, unknown>;
+    let online = false;
+    if (status.last_heartbeat_at) {
+      const age = Date.now() - new Date(String(status.last_heartbeat_at).replace(' ', 'T') + 'Z').getTime();
+      online = age >= 0 && age < 30000;
+    }
+    const captures = db.prepare(`SELECT c.id, c.asset_id, c.camera_side, c.captured_at, a.original_filename, a.relative_path
+      FROM camera_captures c LEFT JOIN assets a ON a.asset_id=c.asset_id ORDER BY c.id DESC LIMIT 12`).all() as Array<Record<string, unknown>>;
+    res.json({
+      online,
+      status: {
+        deviceName: status.device_name,
+        appForeground: status.app_foreground === 1,
+        permissionState: status.permission_state,
+        cameraState: status.camera_state,
+        cameraSide: status.camera_side,
+        lastHeartbeatAt: status.last_heartbeat_at
+      },
+      settings: {
+        viewRequested: settings.view_requested === 1,
+        intervalSeconds: settings.capture_interval_seconds,
+        cameraSide: settings.camera_side,
+        captureFront: settings.capture_front === 1,
+        captureBack: settings.capture_back === 1,
+        updatedAt: settings.updated_at
+      },
+      captures: captures.map(c => ({
+        id: c.id, assetId: c.asset_id, cameraSide: c.camera_side, capturedAt: c.captured_at,
+        fileName: c.original_filename, hasMedia: Boolean(c.relative_path),
+        mediaId: c.relative_path ? (db.prepare('SELECT id FROM assets WHERE asset_id=?').get(c.asset_id) as { id: string } | undefined)?.id : undefined
+      }))
+    });
+  });
+
+  router.post('/api/camera/control', requireGallery, express.json({ limit: '8kb' }), (req, res) => {
+    const body = req.body ?? {};
+    const fields: string[] = [];
+    const values: unknown[] = [];
+    if (body.viewRequested !== undefined) {
+      if (typeof body.viewRequested !== 'boolean') throw new HttpError(400, 'viewRequested 必须是布尔值', 'VALIDATION_ERROR');
+      fields.push('view_requested=?'); values.push(body.viewRequested ? 1 : 0);
+    }
+    if (body.intervalSeconds !== undefined) {
+      const n = Number(body.intervalSeconds);
+      if (!Number.isInteger(n) || n < 10 || n > 3600) throw new HttpError(400, '采集间隔需在 10 到 3600 秒之间', 'VALIDATION_ERROR');
+      fields.push('capture_interval_seconds=?'); values.push(n);
+    }
+    if (body.cameraSide !== undefined) {
+      if (body.cameraSide !== 'front' && body.cameraSide !== 'back') throw new HttpError(400, 'cameraSide 只能是 front 或 back', 'VALIDATION_ERROR');
+      fields.push('camera_side=?'); values.push(body.cameraSide);
+    }
+    if (body.captureFront !== undefined) {
+      if (typeof body.captureFront !== 'boolean') throw new HttpError(400, 'captureFront 必须是布尔值', 'VALIDATION_ERROR');
+      fields.push('capture_front=?'); values.push(body.captureFront ? 1 : 0);
+    }
+    if (body.captureBack !== undefined) {
+      if (typeof body.captureBack !== 'boolean') throw new HttpError(400, 'captureBack 必须是布尔值', 'VALIDATION_ERROR');
+      fields.push('capture_back=?'); values.push(body.captureBack ? 1 : 0);
+    }
+    if (fields.length === 0) throw new HttpError(400, '没有可更新的设置', 'VALIDATION_ERROR');
+    fields.push('updated_at=CURRENT_TIMESTAMP');
+    db.prepare(`UPDATE camera_settings SET ${fields.join(',')} WHERE id=1`).run(...values);
+    const row = db.prepare('SELECT * FROM camera_settings WHERE id=1').get();
+    res.json({ ok: true, settings: row });
+  });
+
   router.get('/', (req, res) => {
     const authed = verifyGalleryToken(parseCookies(req.header('cookie'))[COOKIE], config);
     res.type('html').send(galleryPage(authed));
@@ -232,6 +300,28 @@ button{font:inherit;cursor:pointer}.logout,.refresh{border:0;background:transpar
 .cell:hover .name{opacity:1}
 .empty{text-align:center;color:#8e8e93;padding:80px 20px;line-height:1.8}
 #more{display:block;margin:24px auto;padding:12px 24px;border:0;border-radius:10px;background:#007aff;color:#fff;font-weight:600}
+.cam-card{max-width:1100px;margin:20px auto 0;padding:16px 18px;background:#fff;border-radius:16px;box-shadow:0 4px 18px rgba(0,0,0,.05)}
+.cam-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.cam-title{font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px}
+.dot{width:10px;height:10px;border-radius:50%;background:#c7c7cc;display:inline-block}
+.dot.on{background:#34c759}.dot.live{background:#ff3b30}
+.cam-desc{font-size:12px;color:#8e8e93;margin-top:4px}
+.cam-controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px}
+.cam-controls button{border:1px solid #d1d1d6;background:#fff;border-radius:10px;padding:8px 14px;font-size:14px;color:#1c1c1e}
+.cam-controls button.primary{background:#007aff;color:#fff;border-color:#007aff}
+.cam-controls button.stop{background:#ff3b30;color:#fff;border-color:#ff3b30}
+.cam-controls button.sel{background:#007aff;color:#fff;border-color:#007aff}
+.cam-controls label{font-size:13px;color:#3a3a3c;display:flex;align-items:center;gap:6px}
+.cam-controls input[type=number]{width:80px;padding:7px 8px;border:1px solid #d1d1d6;border-radius:8px;font-size:14px}
+.cam-controls input[type=checkbox]{width:16px;height:16px}
+.cam-status{font-size:13px;color:#3a3a3c;margin-top:10px;line-height:1.6}
+.cam-note{font-size:12px;color:#8e8e93;margin-top:6px;line-height:1.6}
+.cam-caps{display:flex;gap:8px;overflow-x:auto;margin-top:12px;padding-bottom:4px}
+.cam-cap{flex:0 0 auto;width:92px;text-align:center}
+.cam-cap img{width:92px;height:92px;object-fit:cover;border-radius:10px;background:#e5e5ea;display:block}
+.cam-cap .t{font-size:10px;color:#8e8e93;margin-top:4px;white-space:nowrap}
+.cam-cap .s{font-size:10px;color:#007aff;font-weight:600}
+.cam-empty{font-size:12px;color:#8e8e93;padding:8px 0}
 #lightbox{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.92);display:none;flex-direction:column;align-items:center;justify-content:center;padding:20px}
 #lightbox.show{display:flex}.lb-media{max-width:100%;max-height:78vh;object-fit:contain}
 .lb-bar{color:#fff;display:flex;gap:16px;align-items:center;margin-top:16px;font-size:14px}
@@ -240,6 +330,25 @@ button{font:inherit;cursor:pointer}.logout,.refresh{border:0;background:transpar
 .loading{text-align:center;color:#8e8e93;padding:40px}
 </style></head><body>
 <header><div><h1>家庭相册</h1><div class="sub" id="sub">正在加载…</div></div><div><button class="refresh" id="refreshBtn" onclick="refresh(true)">刷新</button><button class="logout" onclick="logout()">退出</button></div></header>
+${authed ? `<div class="cam-card" id="camCard">
+<div class="cam-head"><div><div class="cam-title"><span class="dot" id="camDot"></span>摄像头远程查看</div><div class="cam-desc" id="camDesc">正在检测手机状态…</div></div></div>
+<div class="cam-controls">
+<button id="camStart" class="primary" onclick="camControl({viewRequested:true})">开始查看</button>
+<button id="camStop" class="stop" onclick="camControl({viewRequested:false})">停止查看</button>
+<span style="width:1px;height:24px;background:#e5e5ea"></span>
+<button id="camSideBack" onclick="camControl({cameraSide:'back'})">后置</button>
+<button id="camSideFront" onclick="camControl({cameraSide:'front'})">前置</button>
+<span style="width:1px;height:24px;background:#e5e5ea"></span>
+<label>采集间隔 <input id="camInterval" type="number" min="10" max="3600" step="10" value="60"> 秒</label>
+<button onclick="camSaveInterval()">应用间隔</button>
+<span style="width:1px;height:24px;background:#e5e5ea"></span>
+<label><input id="camFront" type="checkbox" checked onchange="camControl({captureFront:this.checked})">拍前置</label>
+<label><input id="camBack" type="checkbox" checked onchange="camControl({captureBack:this.checked})">拍后置</label>
+</div>
+<div class="cam-status" id="camStatus">加载中…</div>
+<div class="cam-note">提示：只有手机上的 App 保持在前台、屏幕点亮时才能查看和采集；停止查看会立即释放摄像头。</div>
+<div class="cam-caps" id="camCaps"></div>
+</div>` : ''}
 <div id="main">${authed ? '<div class="loading" id="loading">正在加载照片…</div>' : '<div class="empty">登录状态已失效，请刷新页面重新登录。</div>'}</div>
 <div id="lightbox" onclick="if(event.target===this)closeBox()">
 <button class="lb-close" onclick="closeBox()">×</button>
@@ -301,9 +410,60 @@ document.getElementById('lbName').textContent=it.fileName+' · '+fmtDate(it.capt
 const a=document.getElementById('lbDownload');a.href='/gallery/api/download/'+it.id;a.setAttribute('download',it.fileName);
 box.classList.add('show')}
 function closeBox(){box.classList.remove('show');document.getElementById('lbContent').innerHTML='';if(pendingRender){pendingRender=false;render()}}
+// ===== 摄像头控制台 =====
+const CAM_POLL_MS=2000;
+let camState=null,camBusy=false,lastIntervalEdit=0;
+function camFmt(s){const d=new Date(s);return isNaN(d)?'':(String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')+':'+String(d.getSeconds()).padStart(2,'0'))}
+async function camRefresh(){
+if(!authed||camBusy)return;camBusy=true;
+try{
+const d=await api('/gallery/api/camera/state');camState=d;
+const dot=document.getElementById('camDot'),desc=document.getElementById('camDesc'),status=document.getElementById('camStatus');
+if(!dot){camBusy=false;return}
+dot.className='dot'+(d.settings.viewRequested?(d.online?' live':''):(d.online?' on':''));
+if(!d.online){desc.textContent='手机 App 当前未连接或不在前台'}
+else if(d.settings.viewRequested&&!d.status.appForeground){desc.textContent='手机已连接，但 App 在后台，暂无法查看'}
+else if(d.settings.viewRequested&&d.status.cameraState==='running'){desc.textContent='已连接，摄像头工作中'}
+else if(d.settings.viewRequested){desc.textContent='已下发查看指令，等待手机响应…'}
+else{desc.textContent='手机在线，摄像头当前未占用'}
+const permMap={authorized:'已授权',denied:'已拒绝',restricted:'受限',unknown:'未知'};
+status.textContent='设备：'+(d.status.deviceName||'未知')
++' · 在线：'+(d.online?'是':'否')
++' · App前台：'+(d.status.appForeground?'是':'否')
++' · 相机权限：'+(permMap[d.status.permissionState]||d.status.permissionState)
++' · 摄像头：'+(d.status.cameraState==='running'?('工作中('+(d.status.cameraSide==='front'?'前置':'后置')+')'):'已关闭')
++' · 间隔：'+d.settings.intervalSeconds+'秒'
++' · 最近采集：'+(d.status.lastHeartbeatAt?camFmt(d.status.lastHeartbeatAt):'—');
+const inp=document.getElementById('camInterval');if(document.activeElement!==inp&&Date.now()-lastIntervalEdit>3000)inp.value=d.settings.intervalSeconds;
+document.getElementById('camFront').checked=d.settings.captureFront;
+document.getElementById('camBack').checked=d.settings.captureBack;
+document.getElementById('camSideBack').className=d.settings.cameraSide==='back'?'sel':'';
+document.getElementById('camSideFront').className=d.settings.cameraSide==='front'?'sel':'';
+const caps=document.getElementById('camCaps');caps.innerHTML='';
+if(!d.captures||d.captures.length===0){caps.innerHTML='<div class="cam-empty">暂无采集照片。开始查看后，会按间隔自动拍摄前后摄像头并标注时间。</div>'}
+else for(const c of d.captures){
+const box=document.createElement('div');box.className='cam-cap';
+if(c.mediaId){const img=document.createElement('img');img.src='/gallery/api/media/'+c.mediaId;img.loading='lazy';img.onclick=()=>openBoxById(c.mediaId);box.appendChild(img)}
+else{const ph=document.createElement('img');ph.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="92" height="92"><rect width="92" height="92" fill="#e5e5ea"/></svg>');box.appendChild(ph)}
+const s=document.createElement('div');s.className='s';s.textContent=c.cameraSide==='front'?'前置':'后置';
+const t=document.createElement('div');t.className='t';t.textContent=camFmt(c.capturedAt);
+box.appendChild(s);box.appendChild(t);caps.appendChild(box)}
+}catch(e){}camBusy=false}
+async function camControl(patch){
+try{const r=await fetch('/gallery/api/camera/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)});if(!r.ok)throw new Error('HTTP '+r.status);await camRefresh()}catch(e){alert('控制失败：'+e.message)}}
+async function camSaveInterval(){
+const v=Number(document.getElementById('camInterval').value);lastIntervalEdit=Date.now();
+if(!Number.isInteger(v)||v<10||v>3600){alert('间隔需在 10 到 3600 秒之间');return}
+await camControl({intervalSeconds:v})}
+function openBoxById(id){
+const it=items.find(x=>x.id===id)||{id:id,fileName:'摄像头采集',mediaType:'photo',capturedAt:new Date().toISOString()};openBox(it)}
 async function logout(){stopPolling();await fetch('/gallery/logout',{method:'POST'});location.href='/gallery/login'}
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeBox()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&authed&&!unauthorized)refresh(false)});
-if(authed){refresh(true).then(()=>{if(!unauthorized&&!timer)timer=setInterval(()=>{if(!document.hidden&&!busy)refresh(false)},POLL_MS)})}
+if(authed){
+refresh(true).then(()=>{if(!unauthorized&&!timer)timer=setInterval(()=>{if(!document.hidden&&!busy)refresh(false)},POLL_MS)});
+camRefresh();setInterval(()=>{if(!document.hidden)camRefresh()},CAM_POLL_MS);
+document.getElementById('camInterval').addEventListener('change',()=>{lastIntervalEdit=Date.now()});
+}
 </script></body></html>`;
 }
