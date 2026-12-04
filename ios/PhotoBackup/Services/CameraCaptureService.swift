@@ -2,56 +2,86 @@ import AVFoundation
 import UIKit
 
 final class CameraCaptureService: NSObject, ObservableObject {
+    static let shared = CameraCaptureService()
+
     let session = AVCaptureSession()
     private let output = AVCapturePhotoOutput()
     private let queue = DispatchQueue(label: "com.selfhosted.PhotoBackup.camera")
+    private var input: AVCaptureDeviceInput?
     private var continuation: CheckedContinuation<Data, Error>?
+    private var cameraPosition: AVCaptureDevice.Position = .back
 
-    @Published private(set) var isConfigured = false
+    @Published private(set) var isRunning = false
+    @Published private(set) var activePosition: AVCaptureDevice.Position = .back
 
-    func requestCameraAccess() async -> Bool {
+    private override init() { super.init() }
+
+    func requestCameraAccess() async -> String {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized:
-            return true
+        case .authorized: return "authorized"
         case .notDetermined:
-            return await AVCaptureDevice.requestAccess(for: .video)
-        default:
-            return false
+            let ok = await AVCaptureDevice.requestAccess(for: .video)
+            return ok ? "authorized" : "denied"
+        case .denied: return "denied"
+        case .restricted: return "restricted"
+        @unknown default: return "unknown"
         }
     }
 
-    func configure() throws {
-        guard !isConfigured else { return }
+    func configure(position: AVCaptureDevice.Position = .back) throws {
         session.beginConfiguration()
         session.sessionPreset = .photo
         defer { session.commitConfiguration() }
 
-        guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
+        if let input { session.removeInput(input) }
+        guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
+                ?? AVCaptureDevice.default(for: .video) else {
             throw CameraError.unavailable
         }
-        let input = try AVCaptureDeviceInput(device: camera)
-        guard session.canAddInput(input), session.canAddOutput(output) else {
-            throw CameraError.configurationFailed
+        let newInput = try AVCaptureDeviceInput(device: camera)
+        guard session.canAddInput(newInput) else { throw CameraError.configurationFailed }
+        session.addInput(newInput)
+        input = newInput
+        cameraPosition = position
+        if output.connection(with: .video) == nil {
+            guard session.canAddOutput(output) else { throw CameraError.configurationFailed }
+            session.addOutput(output)
         }
-        session.addInput(input)
-        session.addOutput(output)
-        isConfigured = true
+        if output.connection(with: .video)?.isVideoMirroringSupported == true {
+            output.connection(with: .video)?.isVideoMirrored = position == .front
+        }
+        DispatchQueue.main.async { self.activePosition = position }
+    }
+
+    func switchCamera(to side: String) throws {
+        let position: AVCaptureDevice.Position = side == "front" ? .front : .back
+        guard position != cameraPosition else { return }
+        try configure(position: position)
     }
 
     func start() {
-        guard isConfigured, !session.isRunning else { return }
-        queue.async { self.session.startRunning() }
+        guard !session.isRunning else { return }
+        queue.async {
+            self.session.startRunning()
+            DispatchQueue.main.async { self.isRunning = true }
+        }
     }
 
     func stop() {
         guard session.isRunning else { return }
-        queue.async { self.session.stopRunning() }
+        queue.async {
+            self.session.stopRunning()
+            DispatchQueue.main.async { self.isRunning = false }
+        }
     }
 
     func capturePhoto() async throws -> Data {
-        guard isConfigured else { throw CameraError.configurationFailed }
         return try await withCheckedThrowingContinuation { continuation in
             queue.async {
+                guard self.session.isRunning else {
+                    continuation.resume(throwing: CameraError.notRunning)
+                    return
+                }
                 guard self.continuation == nil else {
                     continuation.resume(throwing: CameraError.busy)
                     return
@@ -85,6 +115,7 @@ enum CameraError: LocalizedError {
     case unavailable
     case configurationFailed
     case busy
+    case notRunning
     case noPhotoData
 
     var errorDescription: String? {
@@ -92,6 +123,7 @@ enum CameraError: LocalizedError {
         case .unavailable: return "未找到摄像头"
         case .configurationFailed: return "摄像头初始化失败"
         case .busy: return "上一张照片仍在处理中"
+        case .notRunning: return "摄像头尚未启动"
         case .noPhotoData: return "未能取得照片数据"
         }
     }
