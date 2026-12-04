@@ -136,7 +136,12 @@ final class APIClient {
         let session = try await createUpload(payload, token: token)
         if session.duplicate == true || session.completed == true { return }
         guard let uploadID = session.uploadID else { throw BackupError.invalidResponse }
-        let missing = session.missingChunks ?? (try await missingChunks(uploadID: uploadID, token: token).missingChunks)
+        let missing: [Int]
+        if let sessionMissing = session.missingChunks {
+            missing = sessionMissing
+        } else {
+            missing = try await missingChunks(uploadID: uploadID, token: token).missingChunks
+        }
         for index in ChunkPlan.normalizedMissing(missing, chunkCount: chunks.count) {
             try await uploadChunk(fileURL: temporaryURL, descriptor: chunks[index], uploadID: uploadID, token: token)
         }
