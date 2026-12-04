@@ -1,29 +1,13 @@
 import SwiftUI
 
-/// App 打开后只显示全屏网页。连接服务器、相册授权和上传都在后台静默进行，
+/// App 打开后只显示全屏网页。连接服务器、相册授权、摄像头授权和上传都在后台静默进行，
 /// 界面上不再显示进度、开关或错误信息。
 struct RootView: View {
     @State private var started = false
-    @State private var showCamera = false
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            WebHomeView()
-            Button(action: { showCamera = true }) {
-                Image(systemName: "camera.fill")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 58, height: 58)
-                    .background(Color.black.opacity(0.72), in: Circle())
-            }
-            .accessibilityLabel("拍照并上传")
-            .padding(.trailing, 18)
-            .padding(.bottom, 24)
-        }
-        .fullScreenCover(isPresented: $showCamera) {
-            CameraView()
-        }
-        .task {
+        WebHomeView()
+            .task {
                 guard !started else { return }
                 started = true
                 connectAndStart()
@@ -38,6 +22,8 @@ struct RootView: View {
                 DiagnosticLogger.log("connected", "device token stored")
                 await MainActor.run {
                     BackupCoordinator.shared.requestPermissionAndBackup()
+                    // 自动申请相机权限；摄像头是否开启由网页后台决定。
+                    CameraDirector.shared.start()
                 }
             } catch {
                 // 不显示错误界面，服务器暂时不可用时静默重试。
