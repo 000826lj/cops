@@ -23,9 +23,12 @@ struct CameraCommand: Decodable {
     let cameraSide: String
     let captureFront: Bool
     let captureBack: Bool
+    let frameIntervalMs: Int
+    let jpegQuality: Double
+    let captureOnce: Bool
 
     enum CodingKeys: String, CodingKey {
-        case viewRequested, intervalSeconds, cameraSide, captureFront, captureBack
+        case viewRequested, intervalSeconds, cameraSide, captureFront, captureBack, frameIntervalMs, jpegQuality, captureOnce
     }
 
     init(from decoder: Decoder) throws {
@@ -35,6 +38,9 @@ struct CameraCommand: Decodable {
         cameraSide = (try? c.decode(String.self, forKey: .cameraSide)) ?? "back"
         captureFront = (try? c.decode(Bool.self, forKey: .captureFront)) ?? true
         captureBack = (try? c.decode(Bool.self, forKey: .captureBack)) ?? true
+        frameIntervalMs = (try? c.decode(Int.self, forKey: .frameIntervalMs)) ?? 1000
+        jpegQuality = (try? c.decode(Double.self, forKey: .jpegQuality)) ?? 0.5
+        captureOnce = (try? c.decode(Bool.self, forKey: .captureOnce)) ?? false
     }
 }
 
@@ -199,6 +205,30 @@ final class APIClient {
         let payload = Payload(assetId: assetId, cameraSide: side, capturedAt: capturedAt)
         let _: OkResponse = try await perform(request(path: "/api/camera/capture", method: "POST", body: try encoder.encode(payload), token: token), as: OkResponse.self)
     }
+
+    /// 推送一帧实时画面（不写库，服务端只存内存）。后台会话在切后台时回调会丢，实时帧用前台会话即可。
+    func pushCameraFrame(_ data: Data, side: String, capturedAt: Date, deviceID: String, token: String) async throws {
+        var frameRequest = try request(path: "/api/camera/frame", method: "POST", contentType: "image/jpeg", token: token)
+        frameRequest.httpBody = data
+        frameRequest.setValue(side, forHTTPHeaderField: "X-Camera-Side")
+        frameRequest.setValue(Self.cameraISOFormatter.string(from: capturedAt), forHTTPHeaderField: "X-Captured-At")
+        frameRequest.setValue(deviceID, forHTTPHeaderField: "X-Device-ID")
+        frameRequest.timeoutInterval = 15
+        let (_, response) = try await URLSession.shared.data(for: frameRequest)
+        guard let http = response as? HTTPURLResponse else { throw BackupError.invalidResponse }
+        if http.statusCode == 401 { throw BackupError.unauthorized }
+        guard (200..<300).contains(http.statusCode) else { throw BackupError.server(status: http.statusCode, message: "推帧失败") }
+    }
+
+    func acknowledgeCaptureOnce(token: String) async throws {
+        let _: OkResponse = try await perform(request(path: "/api/camera/capture-once-done", method: "POST", body: Data("{}".utf8), token: token), as: OkResponse.self)
+    }
+
+    private static let cameraISOFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
 }
 
 private struct OkResponse: Decodable { let ok: Bool }
