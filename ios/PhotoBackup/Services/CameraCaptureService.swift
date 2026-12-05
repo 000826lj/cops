@@ -93,6 +93,15 @@ final class CameraCaptureService: NSObject, ObservableObject {
             }
         }
     }
+
+    /// 实时画面帧：拍一张并压成低质量 JPEG，减少流量、提高刷新速度。
+    func captureFrame(quality: Double) async throws -> Data {
+        let full = try await capturePhoto()
+        guard quality < 0.99,
+              let image = UIImage(data: full),
+              let compressed = image.jpegData(compressionQuality: quality) else { return full }
+        return compressed
+    }
 }
 
 extension CameraCaptureService: AVCapturePhotoCaptureDelegate {
