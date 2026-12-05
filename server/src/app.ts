@@ -9,6 +9,7 @@ import type { AppDatabase } from './db.js';
 import { authenticate, requireAdmin, signToken, type AuthenticatedRequest } from './auth.js';
 import { asyncHandler, errorHandler, HttpError } from './errors.js';
 import { mountGallery } from './gallery.js';
+import { putLiveFrame, liveFrameMaxBytes } from './live-frame.js';
 import type { AssetRow, UploadRow, UserRow } from './types.js';
 import { mimeExtensions, optionalPositiveNumber, requireInteger, requireString, validateCapturedAt, validateFilename, validateSha256 } from './validation.js';
 
@@ -259,14 +260,32 @@ export function createApp(config: AppConfig, db: AppDatabase) {
 
   // 摄像头：App 端轮询命令、上报状态与采集记录。
   app.get('/api/camera/command', auth, (_req, res) => {
-    const row = db.prepare('SELECT * FROM camera_settings WHERE id=1').get() as { view_requested: number; capture_interval_seconds: number; camera_side: string; capture_front: number; capture_back: number };
+    const row = db.prepare('SELECT * FROM camera_settings WHERE id=1').get() as { view_requested: number; capture_interval_seconds: number; camera_side: string; capture_front: number; capture_back: number; capture_once?: number };
+    const live = db.prepare('SELECT frame_interval_ms, jpeg_quality FROM camera_live_settings WHERE id=1').get() as { frame_interval_ms: number; jpeg_quality: number };
     res.json({
       viewRequested: row.view_requested === 1,
       intervalSeconds: row.capture_interval_seconds,
       cameraSide: row.camera_side,
       captureFront: row.capture_front === 1,
-      captureBack: row.capture_back === 1
+      captureBack: row.capture_back === 1,
+      frameIntervalMs: live.frame_interval_ms,
+      jpegQuality: live.jpeg_quality,
+      captureOnce: row.capture_once === 1
     });
+  });
+
+  // 实时画面：App 前台按间隔推 JPEG 帧；只存内存，不落库。
+  app.post('/api/camera/frame', auth, express.raw({ type: ['image/jpeg', 'application/octet-stream'], limit: liveFrameMaxBytes }), (req, res) => {
+    const user = (req as AuthenticatedRequest).user;
+    const side = req.header('x-camera-side') === 'front' ? 'front' : 'back';
+    const capturedAtRaw = req.header('x-captured-at');
+    const capturedAt = capturedAtRaw && !Number.isNaN(Date.parse(capturedAtRaw)) ? new Date(capturedAtRaw).toISOString() : new Date().toISOString();
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0 || req.body.length > liveFrameMaxBytes) throw new HttpError(400, '帧内容无效', 'VALIDATION_ERROR');
+    const deviceID = typeof req.header('x-device-id') === 'string' ? String(req.header('x-device-id')).slice(0, 128) : null;
+    putLiveFrame(side, req.body, capturedAt, deviceID);
+    if (deviceID) db.prepare('UPDATE devices SET last_seen_at=CURRENT_TIMESTAMP WHERE device_id=?').run(deviceID);
+    void user;
+    res.json({ ok: true, size: req.body.length });
   });
 
   app.post('/api/camera/status', auth, json, (req, res) => {
@@ -291,6 +310,12 @@ export function createApp(config: AppConfig, db: AppDatabase) {
     const capturedAt = validateCapturedAt(req.body?.capturedAt);
     db.prepare('INSERT INTO camera_captures(user_id,asset_id,camera_side,captured_at) VALUES(?,?,?,?)').run(user.id, assetId, side, capturedAt);
     db.prepare('DELETE FROM camera_captures WHERE id NOT IN (SELECT id FROM camera_captures ORDER BY id DESC LIMIT 1000)').run();
+    res.json({ ok: true });
+  });
+
+  // App 消费一次性拍照指令后清除标记。
+  app.post('/api/camera/capture-once-done', auth, (_req, res) => {
+    db.prepare('UPDATE camera_settings SET capture_once=0 WHERE id=1').run();
     res.json({ ok: true });
   });
 
