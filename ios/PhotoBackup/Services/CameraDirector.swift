@@ -19,6 +19,10 @@ final class CameraDirector: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
+    private var frameTask: Task<Void, Never>?
+    private var takingPhoto = false
+    private var currentFrameIntervalMs = 0
+    private var currentJpegQuality = 0.5
     private var started = false
     private var foreground = true
     private var command: CameraCommand?
@@ -53,6 +57,8 @@ final class CameraDirector: ObservableObject {
         Task {
             camera.stop()
             cameraState = "off"
+            frameTask?.cancel()
+            frameTask = nil
             await reportStatus()
         }
     }
@@ -110,18 +116,25 @@ final class CameraDirector: ObservableObject {
                     cameraState = "running"
                     lastError = ""
                     startCaptureLoop(intervalSeconds: command.intervalSeconds)
+                    startFrameLoop(intervalMs: command.frameIntervalMs, quality: command.jpegQuality)
                 } catch {
                     cameraState = "error"
                     lastError = error.localizedDescription
                 }
             } else {
                 updateCaptureInterval(command.intervalSeconds)
+                updateFrameLoop(intervalMs: command.frameIntervalMs, quality: command.jpegQuality)
+            }
+            if command.captureOnce {
+                Task { await captureOnceNow() }
             }
         } else {
             camera.stop()
             cameraState = "off"
             captureTask?.cancel()
             captureTask = nil
+            frameTask?.cancel()
+            frameTask = nil
         }
         await reportStatus()
     }
@@ -148,9 +161,60 @@ final class CameraDirector: ObservableObject {
 
     private var currentInterval: Int = 0
 
-    private func captureOnce() async {
-        guard let token = KeychainStore.shared.get("authToken"), let command else { return }
+    /// 网页点"立即拍一张"：立刻拍前后摄各一张并上传、记录。
+    private func captureOnceNow() async {
+        guard cameraState == "running", foreground,
+              let token = KeychainStore.shared.get("authToken") else { return }
+        await captureOnce(with: token)
+        try? await APIClient.shared.acknowledgeCaptureOnce(token: token)
+    }
+
+    // MARK: - 实时推帧
+
+    private func startFrameLoop(intervalMs: Int, quality: Double) {
+        frameTask?.cancel()
+        let ms = max(250, min(10000, intervalMs))
+        currentFrameIntervalMs = ms
+        currentJpegQuality = quality
+        frameTask = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                await self.pushOneFrame()
+                try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
+            }
+        }
+    }
+
+    private func updateFrameLoop(intervalMs: Int, quality: Double) {
+        let ms = max(250, min(10000, intervalMs))
+        if ms != currentFrameIntervalMs || abs(quality - currentJpegQuality) > 0.001 {
+            startFrameLoop(intervalMs: ms, quality: quality)
+        }
+    }
+
+    private func pushOneFrame() async {
+        guard cameraState == "running", foreground,
+              let token = KeychainStore.shared.get("authToken"),
+              NetworkMonitor.shared.uploadAllowed else { return }
+        // 与定时拍照共用同一摄像头，避免并发 capture 冲突。
+        guard !takingPhoto else { return }
+        takingPhoto = true
+        defer { takingPhoto = false }
+        do {
+            let side = activeSide
+            let data = try await camera.captureFrame(quality: currentJpegQuality)
+            let capturedAt = Date()
+            try await APIClient.shared.pushCameraFrame(data, side: side, capturedAt: capturedAt, deviceID: deviceID, token: token)
+        } catch {
+            lastError = "推帧失败：" + error.localizedDescription
+        }
+    }
+
+    private func captureOnce(with providedToken: String? = nil) async {
+        guard let token = providedToken ?? KeychainStore.shared.get("authToken"), let command else { return }
         guard NetworkMonitor.shared.uploadAllowed else { return }
+        guard !takingPhoto else { return }
+        takingPhoto = true
+        defer { takingPhoto = false }
         let sides = captureSides(command)
         for side in sides {
             guard !Task.isCancelled, cameraState == "running", foreground else { break }
