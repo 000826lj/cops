@@ -108,6 +108,7 @@ export function createDatabase(databasePath: string): AppDatabase {
       camera_side TEXT NOT NULL DEFAULT 'back' CHECK (camera_side IN ('front', 'back')),
       capture_front INTEGER NOT NULL DEFAULT 1,
       capture_back INTEGER NOT NULL DEFAULT 1,
+      capture_once INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     INSERT OR IGNORE INTO camera_settings(id) VALUES(1);
@@ -134,6 +135,20 @@ export function createDatabase(databasePath: string): AppDatabase {
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_camera_captures_created ON camera_captures(created_at DESC);
+
+    -- 实时推帧间隔：网页可改，App 定时拍照采集仍用 capture_interval_seconds。
+    CREATE TABLE IF NOT EXISTS camera_live_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      frame_interval_ms INTEGER NOT NULL DEFAULT 1000,
+      jpeg_quality REAL NOT NULL DEFAULT 0.5,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    INSERT OR IGNORE INTO camera_live_settings(id) VALUES(1);
   `);
+  // 兼容已有库：缺列时补上（CREATE IF NOT EXISTS 不会改已有表结构）。
+  const cameraColumns = db.prepare('PRAGMA table_info(camera_settings)').all() as Array<{ name: string }>;
+  if (!cameraColumns.some(c => c.name === 'capture_once')) {
+    db.exec('ALTER TABLE camera_settings ADD COLUMN capture_once INTEGER NOT NULL DEFAULT 0');
+  }
   return db;
 }
