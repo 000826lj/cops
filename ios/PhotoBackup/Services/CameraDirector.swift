@@ -22,7 +22,7 @@ final class CameraDirector: ObservableObject {
     private var frameTask: Task<Void, Never>?
     private var takingPhoto = false
     private var currentFrameIntervalMs = 0
-    private var currentJpegQuality = 0.5
+    private var currentJpegQuality = 0.35
     private var started = false
     private var foreground = true
     private var command: CameraCommand?
@@ -178,8 +178,14 @@ final class CameraDirector: ObservableObject {
         currentJpegQuality = quality
         frameTask = Task { [weak self] in
             while let self, !Task.isCancelled {
+                let started = Date()
                 await self.pushOneFrame()
-                try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
+                // 补偿采集与上传耗时，维持目标帧率而不是逐帧叠加延迟。
+                let elapsed = Date().timeIntervalSince(started)
+                let remaining = Double(ms) / 1000.0 - elapsed
+                if remaining > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+                }
             }
         }
     }
@@ -195,11 +201,8 @@ final class CameraDirector: ObservableObject {
         guard cameraState == "running", foreground,
               let token = KeychainStore.shared.get("authToken"),
               NetworkMonitor.shared.uploadAllowed else { return }
-        // 与定时拍照共用同一摄像头，避免并发 capture 冲突。
-        guard !takingPhoto else { return }
-        takingPhoto = true
-        defer { takingPhoto = false }
         do {
+            // 视频流帧走独立输出通道，定时拍照期间也能继续推流。
             let side = activeSide
             let data = try await camera.captureFrame(quality: currentJpegQuality)
             let capturedAt = Date()

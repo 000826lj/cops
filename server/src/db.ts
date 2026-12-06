@@ -139,8 +139,8 @@ export function createDatabase(databasePath: string): AppDatabase {
     -- 实时推帧间隔：网页可改，App 定时拍照采集仍用 capture_interval_seconds。
     CREATE TABLE IF NOT EXISTS camera_live_settings (
       id INTEGER PRIMARY KEY CHECK (id = 1),
-      frame_interval_ms INTEGER NOT NULL DEFAULT 1000,
-      jpeg_quality REAL NOT NULL DEFAULT 0.5,
+      frame_interval_ms INTEGER NOT NULL DEFAULT 250,
+      jpeg_quality REAL NOT NULL DEFAULT 0.35,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     INSERT OR IGNORE INTO camera_live_settings(id) VALUES(1);

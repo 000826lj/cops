@@ -1,4 +1,7 @@
 import AVFoundation
+import CoreImage
+import CoreVideo
+import QuartzCore
 import UIKit
 
 final class CameraCaptureService: NSObject, ObservableObject {
@@ -6,10 +9,20 @@ final class CameraCaptureService: NSObject, ObservableObject {
 
     let session = AVCaptureSession()
     private let output = AVCapturePhotoOutput()
+    private let videoOutput = AVCaptureVideoDataOutput()
     private let queue = DispatchQueue(label: "com.selfhosted.PhotoBackup.camera")
+    private let videoQueue = DispatchQueue(label: "com.selfhosted.PhotoBackup.videoframe")
+    private let frameLock = NSLock()
+    private let ciContext = CIContext(options: nil)
     private var input: AVCaptureDeviceInput?
     private var continuation: CheckedContinuation<Data, Error>?
     private var cameraPosition: AVCaptureDevice.Position = .back
+
+    // 实时帧缓存：视频输出持续更新，推帧直接读取，避免每次调用 capturePhoto。
+    private var latestJPEG: Data?
+    private var frameQuality: Double = 0.35
+    private var lastFrameUpdate: CFTimeInterval = 0
+    private let maxFrameWidth: CGFloat = 960
 
     @Published private(set) var isRunning = false
     @Published private(set) var activePosition: AVCaptureDevice.Position = .back
@@ -30,7 +43,10 @@ final class CameraCaptureService: NSObject, ObservableObject {
 
     func configure(position: AVCaptureDevice.Position = .back) throws {
         session.beginConfiguration()
-        session.sessionPreset = .photo
+        // 视频流用 720p，显著降低每帧处理开销；拍照仍用高分辨率输出。
+        if session.canSetSessionPreset(.hd1280x720) {
+            session.sessionPreset = .hd1280x720
+        }
         defer { session.commitConfiguration() }
 
         if let input { session.removeInput(input) }
@@ -43,13 +59,33 @@ final class CameraCaptureService: NSObject, ObservableObject {
         session.addInput(newInput)
         input = newInput
         cameraPosition = position
+
         if output.connection(with: .video) == nil {
             guard session.canAddOutput(output) else { throw CameraError.configurationFailed }
             session.addOutput(output)
+            output.isHighResolutionCaptureEnabled = true
         }
-        if output.connection(with: .video)?.isVideoMirroringSupported == true {
-            output.connection(with: .video)?.isVideoMirrored = position == .front
+
+        if videoOutput.connection(with: .video) == nil {
+            guard session.canAddOutput(videoOutput) else { throw CameraError.configurationFailed }
+            videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+            videoOutput.alwaysDiscardsLateVideoFrames = true
+            videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
+            session.addOutput(videoOutput)
         }
+
+        if let conn = output.connection(with: .video), conn.isVideoMirroringSupported {
+            conn.isVideoMirrored = position == .front
+        }
+        if let conn = videoOutput.connection(with: .video), conn.isVideoMirroringSupported {
+            conn.isVideoMirrored = position == .front
+        }
+
+        // 切换镜头后丢弃旧帧，避免网页看到上一个镜头的内容。
+        frameLock.lock()
+        latestJPEG = nil
+        frameLock.unlock()
+
         DispatchQueue.main.async { self.activePosition = position }
     }
 
@@ -72,6 +108,9 @@ final class CameraCaptureService: NSObject, ObservableObject {
         queue.async {
             self.session.stopRunning()
             DispatchQueue.main.async { self.isRunning = false }
+            self.frameLock.lock()
+            self.latestJPEG = nil
+            self.frameLock.unlock()
         }
     }
 
@@ -94,13 +133,54 @@ final class CameraCaptureService: NSObject, ObservableObject {
         }
     }
 
-    /// 实时画面帧：拍一张并压成低质量 JPEG，减少流量、提高刷新速度。
+    /// 实时画面帧：优先从视频流缓存读取（约 10fps 更新），缓存未就绪时才回退到拍照。
     func captureFrame(quality: Double) async throws -> Data {
+        frameLock.lock()
+        frameQuality = quality
+        let cached = latestJPEG
+        frameLock.unlock()
+        if let cached { return cached }
         let full = try await capturePhoto()
-        guard quality < 0.99,
-              let image = UIImage(data: full),
-              let compressed = image.jpegData(compressionQuality: quality) else { return full }
-        return compressed
+        return Self.compress(full, quality: quality, maxWidth: maxFrameWidth)
+    }
+
+    private static func compress(_ data: Data, quality: Double, maxWidth: CGFloat) -> Data {
+        guard let image = UIImage(data: data), image.size.width > 0 else { return data }
+        let scale = min(1, maxWidth / image.size.width)
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let scaled = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        return scaled.jpegData(compressionQuality: quality) ?? data
+    }
+}
+
+// MARK: - 视频流实时帧
+
+extension CameraCaptureService: AVCaptureVideoDataOutputSampleBufferDelegate {
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        // 最多每 100ms 处理一帧，足够支撑网页推帧，同时控制 CPU 占用。
+        let now = CACurrentMediaTime()
+        guard now - lastFrameUpdate >= 0.1 else { return }
+        lastFrameUpdate = now
+
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        guard ciImage.extent.width > 0 else { return }
+        let scale = min(1, maxFrameWidth / ciImage.extent.width)
+        let scaled = ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let cgImage = ciContext.createCGImage(scaled, from: scaled.extent) else { return }
+        let image = UIImage(cgImage: cgImage)
+
+        frameLock.lock()
+        let quality = frameQuality
+        frameLock.unlock()
+        guard let jpeg = image.jpegData(compressionQuality: quality) else { return }
+
+        frameLock.lock()
+        latestJPEG = jpeg
+        frameLock.unlock()
     }
 }
 
