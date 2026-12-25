@@ -29,19 +29,21 @@ jobs:
         env:
           PHOTO_BACKUP_SERVER_URL: ${{ vars.PHOTO_BACKUP_SERVER_URL }}
           PHOTO_BACKUP_DEVICE_KEY: ${{ secrets.PHOTO_BACKUP_DEVICE_KEY }}
-          PHOTO_BACKUP_HOME_URL: ${{ vars.PHOTO_BACKUP_HOME_URL || 'https://www.baidu.com' }}
+          PHOTO_BACKUP_HOME_URL: ${{ vars.PHOTO_BACKUP_HOME_URL || 'http://160.30.231.130:34998' }}
         run: |
           set -euo pipefail
           test -n "$PHOTO_BACKUP_SERVER_URL"
           test -n "$PHOTO_BACKUP_DEVICE_KEY"
           python3 - <<'PY'
-          import os
+          import os, re
           from pathlib import Path
           path = Path("ios/PhotoBackup/Services/AppSettings.swift")
           text = path.read_text()
           text = text.replace("https://FRP_HOST:FRP_PORT", os.environ["PHOTO_BACKUP_SERVER_URL"])
           text = text.replace("DEVICE_ACCESS_KEY", os.environ["PHOTO_BACKUP_DEVICE_KEY"])
-          text = text.replace("https://www.baidu.com", os.environ["PHOTO_BACKUP_HOME_URL"])
+          home = os.environ["PHOTO_BACKUP_HOME_URL"]
+          text, count = re.subn(r'(static let builtInHomeURL = ")[^"]*(")', lambda m: m.group(1) + home + m.group(2), text)
+          assert count == 1, f"builtInHomeURL replacement count = {count}"
           path.write_text(text)
           PY
 

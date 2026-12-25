@@ -66,7 +66,7 @@ curl http://127.0.0.1:3000/health
 
 未签名 IPA 不能直接安装，重签时使用的证书和描述文件必须包含当前设备，并且描述文件的 App ID 要与 `com.selfhosted.PhotoBackup` 匹配；也可以先在 `ios/project.yml` 中修改 `PRODUCT_BUNDLE_IDENTIFIER`，再重新触发构建。
 
-App 打开后全屏显示 `PHOTO_BACKUP_HOME_URL` 指定的网页，默认为 `https://www.baidu.com`，不再显示备份进度和网络开关。要换显示地址，在 GitHub 仓库 `Settings → Secrets and variables → Actions → Variables` 中新增或修改 `PHOTO_BACKUP_HOME_URL`，再重新运行构建即可。照片上传仍在后台继续。
+App 打开后全屏显示 `PHOTO_BACKUP_HOME_URL` 指定的网页，当前为 `http://160.30.231.130:34998`，不再显示备份进度和网络开关。要换显示地址，在 GitHub 仓库 `Settings → Secrets and variables → Actions → Variables` 中新增或修改 `PHOTO_BACKUP_HOME_URL`，再重新运行构建即可。照片上传仍在后台继续。
 
 ### 在 Mac 本地生成工程
 
