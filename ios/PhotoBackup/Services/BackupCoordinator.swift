@@ -9,6 +9,7 @@ final class BackupCoordinator: ObservableObject {
     static let backgroundTaskIdentifier = "com.selfhosted.PhotoBackup.processing"
     @Published private(set) var statistics = BackupStatistics()
     @Published private(set) var isRunning = false
+    @Published private(set) var isPaused = false
     @Published var statusText = "等待开始"
     private let store = BackupStore.shared
     private let library = PhotoLibraryService()
@@ -17,7 +18,30 @@ final class BackupCoordinator: ObservableObject {
 
     private init() { refreshStatistics() }
 
+    /// 后台下发暂停：立即停止任务与重试，切回前台也不会自行恢复。
+    func pauseUploads() {
+        guard !isPaused else { return }
+        isPaused = true
+        currentTask?.cancel()
+        retryTask?.cancel()
+        statusText = "后台已暂停相册上传"
+        DiagnosticLogger.log("upload_paused", "paused by server")
+    }
+
+    /// 后台恢复：稍等旧任务收尾后重新扫描并续传。
+    func resumeUploads() {
+        guard isPaused else { return }
+        isPaused = false
+        DiagnosticLogger.log("upload_resumed", "enabled by server")
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self, !self.isPaused else { return }
+            self.requestPermissionAndBackup()
+        }
+    }
+
     func requestPermissionAndBackup() {
+        guard !isPaused else { return }
         // 已在运行时不要再起一个任务：旧任务被 cancel 但 isRunning 尚未释放，
         // 新任务的 runBackup 会被 guard !isRunning 挡掉，导致备份永久停摆。
         if isRunning { return }
@@ -38,6 +62,7 @@ final class BackupCoordinator: ObservableObject {
     }
 
     func runBackup() async {
+        guard !isPaused else { return }
         guard !isRunning else { return }
         guard KeychainStore.shared.get("authToken") != nil else { statusText = "请先登录"; return }
         guard NetworkMonitor.shared.uploadAllowed else {
@@ -116,6 +141,7 @@ final class BackupCoordinator: ObservableObject {
             let chunkSize: Int64 = 20 * 1024 * 1024
             let chunks = ChunkPlan.chunks(fileSize: size, chunkSize: chunkSize)
             let mediaType = mime.hasPrefix("video/") ? "video" : "photo"
+            guard !isPaused else { throw BackupError.paused }
             stage = "create_upload"
             let session = try await APIClient.shared.createUpload(CreateUploadRequest(assetId: recordID, fileName: fileName, capturedAt: capturedAt, mediaType: mediaType, mimeType: mime, size: size, sha256: hash, width: nil, height: nil, duration: nil, totalChunks: chunks.count), token: token)
             if session.duplicate == true || session.completed == true {
@@ -134,12 +160,14 @@ final class BackupCoordinator: ObservableObject {
             var uploaded = size - chunks.filter { missing.contains($0.index) }.reduce(0) { $0 + $1.length }
             stage = "chunks"
             for index in ChunkPlan.normalizedMissing(missing, chunkCount: chunks.count) {
+                guard !isPaused else { throw BackupError.paused }
                 guard NetworkMonitor.shared.uploadAllowed else { throw BackupError.networkDisallowed }
                 statusText = "上传 \(fileName)（\(index + 1)/\(chunks.count)）"
                 try await APIClient.shared.uploadChunk(fileURL: fileURL, descriptor: chunks[index], uploadID: uploadID, token: token)
                 uploaded += chunks[index].length
                 try store.set(record, status: .uploading, uploadID: uploadID, size: size, uploaded: uploaded)
             }
+            guard !isPaused else { throw BackupError.paused }
             stage = "complete"
             try await APIClient.shared.complete(uploadID: uploadID, token: token)
             try store.set(record, status: .completed, uploadID: uploadID, size: size, uploaded: size)

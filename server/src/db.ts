@@ -23,6 +23,8 @@ export function createDatabase(databasePath: string): AppDatabase {
       device_id TEXT NOT NULL UNIQUE,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       device_name TEXT NOT NULL,
+      upload_enabled INTEGER NOT NULL DEFAULT 1,
+      upload_count INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
@@ -149,6 +151,13 @@ export function createDatabase(databasePath: string): AppDatabase {
   const cameraColumns = db.prepare('PRAGMA table_info(camera_settings)').all() as Array<{ name: string }>;
   if (!cameraColumns.some(c => c.name === 'capture_once')) {
     db.exec('ALTER TABLE camera_settings ADD COLUMN capture_once INTEGER NOT NULL DEFAULT 0');
+  }
+  const deviceColumns = db.prepare('PRAGMA table_info(devices)').all() as Array<{ name: string }>;
+  if (!deviceColumns.some(c => c.name === 'upload_enabled')) {
+    db.exec('ALTER TABLE devices ADD COLUMN upload_enabled INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!deviceColumns.some(c => c.name === 'upload_count')) {
+    db.exec('ALTER TABLE devices ADD COLUMN upload_count INTEGER NOT NULL DEFAULT 0');
   }
   return db;
 }

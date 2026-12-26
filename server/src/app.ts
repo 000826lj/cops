@@ -108,6 +108,32 @@ export function createApp(config: AppConfig, db: AppDatabase) {
 
   const auth = authenticate(config);
   app.get('/api/me', auth, (req, res) => res.json({ user: (req as AuthenticatedRequest).user }));
+
+  // 设备级上传开关：后台暂停后，服务端直接拒绝该设备的新上传请求。
+  const deviceIdOf = (req: Request): string => {
+    const raw = req.header('x-device-id');
+    return typeof raw === 'string' ? raw.trim().slice(0, 128) : '';
+  };
+  const ensureDeviceUploadAllowed = (req: Request) => {
+    const deviceId = deviceIdOf(req);
+    if (!deviceId) return;
+    const row = db.prepare('SELECT upload_enabled FROM devices WHERE device_id=?').get(deviceId) as { upload_enabled: number } | undefined;
+    if (row && row.upload_enabled === 0) {
+      throw new HttpError(423, '后台已暂停该设备的相册上传', 'UPLOAD_PAUSED');
+    }
+  };
+
+  app.get('/api/device/config', auth, (req, res) => {
+    const deviceId = deviceIdOf(req);
+    const row = deviceId
+      ? (db.prepare('SELECT device_id, device_name, upload_enabled FROM devices WHERE device_id=?').get(deviceId) as { device_id: string; device_name: string; upload_enabled: number } | undefined)
+      : undefined;
+    res.json({
+      deviceId: row?.device_id ?? deviceId ?? null,
+      deviceName: row?.device_name ?? null,
+      uploadEnabled: row ? row.upload_enabled === 1 : true
+    });
+  });
   app.post('/api/invites', auth, requireAdmin, json, (req, res) => {
     const days = req.body?.expiresInDays === undefined ? 7 : requireInteger(req.body.expiresInDays, 'expiresInDays', 1, 365);
     const code = crypto.randomBytes(18).toString('base64url');
@@ -117,6 +143,7 @@ export function createApp(config: AppConfig, db: AppDatabase) {
   });
 
   app.post('/api/uploads', auth, json, (req, res) => {
+    ensureDeviceUploadAllowed(req);
     const user = (req as AuthenticatedRequest).user;
     const assetId = requireString(req.body?.assetId, 'assetId', 1, 512);
     const fileName = validateFilename(req.body?.fileName);
@@ -155,6 +182,7 @@ export function createApp(config: AppConfig, db: AppDatabase) {
   });
 
   app.put('/api/uploads/:uploadId/chunks/:index', auth, express.raw({ type: 'application/octet-stream', limit: config.maxChunkSize }), (req: Request, res: Response) => {
+    ensureDeviceUploadAllowed(req);
     const user = (req as AuthenticatedRequest).user;
     const upload = db.prepare('SELECT * FROM uploads WHERE id=? AND user_id=?').get(req.params.uploadId, user.id) as UploadRow | undefined;
     if (!upload) throw new HttpError(404, '上传会话不存在', 'NOT_FOUND');
@@ -174,6 +202,7 @@ export function createApp(config: AppConfig, db: AppDatabase) {
   });
 
   app.post('/api/uploads/:uploadId/complete', auth, json, asyncHandler(async (req, res) => {
+    ensureDeviceUploadAllowed(req);
     const user = (req as AuthenticatedRequest).user;
     const upload = db.prepare('SELECT * FROM uploads WHERE id=? AND user_id=?').get(req.params.uploadId, user.id) as UploadRow | undefined;
     if (!upload) throw new HttpError(404, '上传会话不存在', 'NOT_FOUND');
@@ -221,6 +250,8 @@ export function createApp(config: AppConfig, db: AppDatabase) {
       db.prepare("UPDATE uploads SET status='completed',asset_record_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(duplicate.id, upload.id);
     }
     fs.rmSync(chunkFolder(config, user.id, upload.id), { recursive: true, force: true });
+    const deviceId = deviceIdOf(req);
+    if (deviceId) db.prepare('UPDATE devices SET upload_count=upload_count+1,last_seen_at=CURRENT_TIMESTAMP WHERE device_id=?').run(deviceId);
     const asset = db.prepare('SELECT * FROM assets WHERE user_id=? AND sha256=?').get(user.id, upload.expected_sha256) as AssetRow;
     res.json({ completed: true, asset: assetJson(asset) });
   }));

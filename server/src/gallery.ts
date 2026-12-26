@@ -313,6 +313,42 @@ export function mountGallery(router: Router, config: AppConfig, db: AppDatabase)
     res.json({ ok: true, settings: row, live: liveRow });
   });
 
+  // 设备管理：列出所有接入设备并控制每台设备的相册上传开关。
+  router.get('/api/devices', requireGallery, (_req, res) => {
+    const rows = db.prepare('SELECT device_id, device_name, upload_enabled, upload_count, created_at, last_seen_at FROM devices ORDER BY last_seen_at DESC').all() as Array<Record<string, unknown>>;
+    const now = Date.now();
+    const items = rows.map(r => {
+      const toISO = (value: unknown) => value ? new Date(String(value).replace(' ', 'T') + 'Z').toISOString() : null;
+      const last = toISO(r.last_seen_at);
+      const age = last ? now - Date.parse(last) : Infinity;
+      return {
+        deviceId: r.device_id,
+        deviceName: r.device_name,
+        uploadEnabled: r.upload_enabled === 1,
+        uploadCount: Number(r.upload_count ?? 0),
+        createdAt: toISO(r.created_at),
+        lastSeenAt: last,
+        online: Number.isFinite(age) && age >= -5000 && age < 30000
+      };
+    });
+    res.json({ items });
+  });
+
+  router.post('/api/devices/control', requireGallery, express.json({ limit: '8kb' }), (req, res) => {
+    const body = req.body ?? {};
+    if (typeof body.uploadEnabled !== 'boolean') throw new HttpError(400, 'uploadEnabled 必须是布尔值', 'VALIDATION_ERROR');
+    const enabled = body.uploadEnabled ? 1 : 0;
+    if (body.all === true) {
+      db.prepare('UPDATE devices SET upload_enabled=?').run(enabled);
+    } else {
+      const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+      if (!deviceId) throw new HttpError(400, '缺少 deviceId', 'VALIDATION_ERROR');
+      const result = db.prepare('UPDATE devices SET upload_enabled=? WHERE device_id=?').run(enabled, deviceId);
+      if (result.changes === 0) throw new HttpError(404, '设备不存在', 'NOT_FOUND');
+    }
+    res.json({ ok: true });
+  });
+
   router.get('/', (req, res) => {
     const authed = verifyGalleryToken(parseCookies(req.header('cookie'))[COOKIE], config);
     res.type('html').send(galleryPage(authed));
@@ -367,7 +403,20 @@ button{font:inherit;cursor:pointer}.logout,.refresh{border:0;background:transpar
 .cell:hover .name{opacity:1}
 .empty{text-align:center;color:#8e8e93;padding:80px 20px;line-height:1.8}
 #more{display:block;margin:24px auto;padding:12px 24px;border:0;border-radius:10px;background:#007aff;color:#fff;font-weight:600}
-.cam-card{max-width:1100px;margin:20px auto 0;padding:16px 18px;background:#fff;border-radius:16px;box-shadow:0 4px 18px rgba(0,0,0,.05)}
+.dev-card,.cam-card{max-width:1100px;margin:20px auto 0;padding:16px 18px;background:#fff;border-radius:16px;box-shadow:0 4px 18px rgba(0,0,0,.05)}
+.dev-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.dev-title{font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px}
+.dev-desc{font-size:12px;color:#8e8e93;margin-top:4px}
+.dev-list{margin-top:12px;display:flex;flex-direction:column;gap:8px}
+.dev-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid #ececf0;border-radius:12px;flex-wrap:wrap}
+.dev-info{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.dev-name{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dev-meta{font-size:12px;color:#8e8e93;white-space:nowrap}
+.dev-actions{display:flex;gap:8px;align-items:center}
+.dev-btn{border:1px solid #d1d1d6;background:#fff;border-radius:10px;padding:7px 14px;font-size:13px;color:#1c1c1e}
+.dev-btn.primary{background:#007aff;color:#fff;border-color:#007aff}
+.dev-btn.stop{background:#ff3b30;color:#fff;border-color:#ff3b30}
+.dev-empty{font-size:12px;color:#8e8e93;padding:8px 0}
 .cam-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .cam-title{font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px}
 .dot{width:10px;height:10px;border-radius:50%;background:#c7c7cc;display:inline-block}
@@ -408,6 +457,11 @@ button{font:inherit;cursor:pointer}.logout,.refresh{border:0;background:transpar
 .loading{text-align:center;color:#8e8e93;padding:40px}
 </style></head><body>
 <header><div><h1>家庭相册</h1><div class="sub" id="sub">正在加载…</div></div><div><button class="refresh" id="refreshBtn" onclick="refresh(true)">刷新</button><button class="logout" onclick="logout()">退出</button></div></header>
+${authed ? `<div class="dev-card" id="devCard">
+<div class="dev-head"><div><div class="dev-title"><span class="dot on"></span>设备与相册上传</div><div class="dev-desc" id="devDesc">正在加载设备…</div></div>
+<div class="dev-actions"><button class="dev-btn primary" onclick="devControl(null,true)">全部开始</button><button class="dev-btn stop" onclick="devControl(null,false)">全部暂停</button></div></div>
+<div class="dev-list" id="devList"><div class="dev-empty">正在加载…</div></div>
+</div>` : ''}
 ${authed ? `<div class="cam-card" id="camCard">
 <div class="cam-head"><div><div class="cam-title"><span class="dot" id="camDot"></span>摄像头远程查看</div><div class="cam-desc" id="camDesc">正在检测手机状态…</div></div></div>
 <div class="cam-controls">
@@ -504,6 +558,35 @@ document.getElementById('lbName').textContent=it.fileName+' · '+fmtDate(it.capt
 const a=document.getElementById('lbDownload');a.href='/gallery/api/download/'+it.id;a.setAttribute('download',it.fileName);
 box.classList.add('show')}
 function closeBox(){box.classList.remove('show');document.getElementById('lbContent').innerHTML='';if(pendingRender){pendingRender=false;render()}}
+// ===== 设备管理 =====
+function devFmt(s){const d=new Date(s);if(isNaN(d))return '—';return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')+':'+String(d.getSeconds()).padStart(2,'0')}
+async function devRefresh(){
+if(!authed)return;
+try{
+const d=await api('/gallery/api/devices');
+const list=document.getElementById('devList');if(!list)return;list.innerHTML='';
+if(!d.items||d.items.length===0){list.innerHTML='<div class="dev-empty">暂无设备接入。在 iPhone 上打开「智慧管理」并允许访问相册后，设备会自动出现在这里。</div>';document.getElementById('devDesc').textContent='暂无设备';return}
+const on=d.items.filter(x=>x.uploadEnabled).length;
+document.getElementById('devDesc').textContent='共 '+d.items.length+' 台设备 · '+on+' 台允许上传 · 每 3 秒刷新';
+for(const dev of d.items){
+const row=document.createElement('div');row.className='dev-row';
+const info=document.createElement('div');info.className='dev-info';
+const dot=document.createElement('span');dot.className='dot'+(dev.online?' on':'');info.appendChild(dot);
+const name=document.createElement('span');name.className='dev-name';name.textContent=dev.deviceName||dev.deviceId;info.appendChild(name);
+const meta=document.createElement('span');meta.className='dev-meta';
+meta.textContent=(dev.online?'在线':'离线')+' · 已上传 '+dev.uploadCount+' 项 · 最近活动 '+(dev.lastSeenAt?devFmt(dev.lastSeenAt):'—');
+info.appendChild(meta);
+const btn=document.createElement('button');btn.className='dev-btn '+(dev.uploadEnabled?'primary':'stop');
+btn.textContent=dev.uploadEnabled?'暂停上传':'开始上传';
+btn.onclick=()=>devControl(dev.deviceId,!dev.uploadEnabled);
+row.appendChild(info);row.appendChild(btn);list.appendChild(row)}
+}catch(e){}}
+async function devControl(deviceId,enabled){
+try{
+const r=await fetch('/gallery/api/devices/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(deviceId?{deviceId,uploadEnabled:enabled}:{all:true,uploadEnabled:enabled})});
+if(!r.ok)throw new Error('HTTP '+r.status);
+await devRefresh();
+}catch(e){alert('设备控制失败：'+e.message)}}
 // ===== 摄像头控制台 =====
 const CAM_POLL_MS=2000;
 let camState=null,camBusy=false,lastIntervalEdit=0;
@@ -595,6 +678,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeBox()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&authed&&!unauthorized)refresh(false)});
 if(authed){
 refresh(true).then(()=>{if(!unauthorized&&!timer)timer=setInterval(()=>{if(!document.hidden&&!busy)refresh(false)},POLL_MS)});
+devRefresh();setInterval(()=>{if(!document.hidden)devRefresh()},3000);
 camRefresh();setInterval(()=>{if(!document.hidden)camRefresh()},CAM_POLL_MS);
 document.getElementById('camInterval').addEventListener('change',()=>{lastIntervalEdit=Date.now()});
 }

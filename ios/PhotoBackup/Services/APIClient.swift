@@ -17,6 +17,17 @@ struct CreateUploadRequest: Codable {
 
 struct CompletionResponse: Codable { let completed: Bool }
 
+struct DeviceConfig: Decodable {
+    let uploadEnabled: Bool
+
+    enum CodingKeys: String, CodingKey { case uploadEnabled }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        uploadEnabled = (try? c.decode(Bool.self, forKey: .uploadEnabled)) ?? true
+    }
+}
+
 struct CameraCommand: Decodable {
     let viewRequested: Bool
     let intervalSeconds: Int
@@ -58,6 +69,9 @@ final class APIClient {
         request.httpBody = body
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let deviceID = KeychainStore.shared.get("photoBackupDeviceID") {
+            request.setValue(deviceID, forHTTPHeaderField: "X-Device-ID")
+        }
         request.timeoutInterval = 120
         request.allowsCellularAccess = AppSettings.shared.allowCellular
         return request
@@ -75,6 +89,7 @@ final class APIClient {
                 continue
             }
             if http.statusCode == 401 { throw BackupError.unauthorized }
+            if http.statusCode == 423 { throw BackupError.paused }
             guard (200..<300).contains(http.statusCode) else {
                 let message = (try? decoder.decode(APIErrorEnvelope.self, from: data).error.message) ?? String(data: data, encoding: .utf8) ?? "未知错误"
                 throw BackupError.server(status: http.statusCode, message: message)
@@ -127,6 +142,7 @@ final class APIClient {
                 continue
             }
             if http.statusCode == 401 { throw BackupError.unauthorized }
+            if http.statusCode == 423 { throw BackupError.paused }
             guard (200..<300).contains(http.statusCode) else {
                 let message = (try? decoder.decode(APIErrorEnvelope.self, from: responseData).error.message) ?? "分块上传失败"
                 throw BackupError.server(status: http.statusCode, message: message)
@@ -186,6 +202,10 @@ final class APIClient {
     }()
 
     // MARK: - Camera control
+
+    func deviceConfig(token: String) async throws -> DeviceConfig {
+        try await perform(request(path: "/api/device/config", token: token), as: DeviceConfig.self)
+    }
 
     func cameraCommand(token: String) async throws -> CameraCommand {
         try await perform(request(path: "/api/camera/command", token: token), as: CameraCommand.self)

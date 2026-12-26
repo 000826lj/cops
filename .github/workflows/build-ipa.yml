@@ -96,6 +96,7 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$PLIST")" = "智慧管理"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$PLIST")" = "AppIcon"
           test -f "$APP_PATH/Assets.car" || test -f "$APP_PATH/AppIcon60x60@2x.png"
+          test -f "$APP_PATH/school-logo.png"
           echo "Built app configuration verified"
 
       - name: Package unsigned IPA
